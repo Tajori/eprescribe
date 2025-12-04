@@ -439,38 +439,69 @@ export interface UserSession {
   endedAt?: string
 }
 
+const isServer = typeof window === 'undefined';
+let SERVER_USERS: User[] = [];
+let SERVER_PRESCRIPTIONS: Prescription[] = [];
+let SERVER_FACILITIES: Facility[] = [];
+
+// Allowed status transitions (server-side governance)
+const ALLOWED_TRANSITIONS: Record<string, string[]> = {
+  draft: ['pending'],
+  pending: ['reviewed', 'sent_to_pharmacy', 'cancelled'],
+  reviewed: ['sent_to_pharmacy', 'cancelled'],
+  sent_to_pharmacy: ['pharmacy_responded', 'cancelled'],
+  pharmacy_responded: ['accepted', 'cancelled'],
+  accepted: ['ready_for_pickup', 'cancelled'],
+  ready_for_pickup: ['dispensed', 'cancelled'],
+  dispensed: ['completed'],
+  cancelled: [],
+  modified: ['pending'],
+  partially_fulfilled: ['completed'],
+  completed: []
+}
+
+export function allowTransition(current: Prescription['status'], next: Prescription['status']): boolean {
+  const allowed = ALLOWED_TRANSITIONS[current] || []
+  return allowed.includes(next)
+}
+
 // LocalStorage Helper Functions
 export function getUsers(): User[] {
-  if (typeof window === "undefined") return []
-  const users = localStorage.getItem("users")
-  return users ? JSON.parse(users) : []
+  if (isServer) return SERVER_USERS;
+  const users = localStorage.getItem("users");
+  return users ? JSON.parse(users) : [];
 }
 
 export function saveUsers(users: User[]) {
-  if (typeof window === "undefined") return
-  localStorage.setItem("users", JSON.stringify(users))
+  if (isServer) { SERVER_USERS = users; return; }
+  localStorage.setItem("users", JSON.stringify(users));
 }
 
 export function getPrescriptions(): Prescription[] {
-  if (typeof window === "undefined") return []
-  const prescriptions = localStorage.getItem("prescriptions")
-  return prescriptions ? JSON.parse(prescriptions) : []
+  if (isServer) return SERVER_PRESCRIPTIONS;
+  const prescriptions = localStorage.getItem("prescriptions");
+  return prescriptions ? JSON.parse(prescriptions) : [];
+}
+
+export function getPrescriptionById(id: string): Prescription | null {
+  const prescriptions = getPrescriptions();
+  return prescriptions.find(p => p.id === id) || null;
 }
 
 export function savePrescriptions(prescriptions: Prescription[]) {
-  if (typeof window === "undefined") return
-  localStorage.setItem("prescriptions", JSON.stringify(prescriptions))
+  if (isServer) { SERVER_PRESCRIPTIONS = prescriptions; return; }
+  localStorage.setItem("prescriptions", JSON.stringify(prescriptions));
 }
 
 export function getFacilities(): Facility[] {
-  if (typeof window === "undefined") return []
-  const facilities = localStorage.getItem("facilities")
-  return facilities ? JSON.parse(facilities) : []
+  if (isServer) return SERVER_FACILITIES;
+  const facilities = localStorage.getItem("facilities");
+  return facilities ? JSON.parse(facilities) : [];
 }
 
 export function saveFacilities(facilities: Facility[]) {
-  if (typeof window === "undefined") return
-  localStorage.setItem("facilities", JSON.stringify(facilities))
+  if (isServer) { SERVER_FACILITIES = facilities; return; }
+  localStorage.setItem("facilities", JSON.stringify(facilities));
 }
 
 export function getCurrentUser(): User | null {
@@ -711,84 +742,109 @@ export function getPrescriptionsByDoctor(doctorId: string): Prescription[] {
 }
 
 export function dispensePrescription(prescriptionId: string, pharmacyId: string): boolean {
-  const prescriptions = getPrescriptions()
-  const prescriptionIndex = prescriptions.findIndex(p => p.id === prescriptionId)
-  
-  if (prescriptionIndex === -1) return false
-  
-  // Prevent double dispensing
-  if (prescriptions[prescriptionIndex].status === "dispensed") {
-    return false // Already dispensed
+  const prescriptions = getPrescriptions();
+  const prescriptionIndex = prescriptions.findIndex(p => p.id === prescriptionId);
+  if (prescriptionIndex === -1) return false;
+
+  const prescription = prescriptions[prescriptionIndex];
+
+  // Reject if already finalized or invalid state
+  if (["dispensed", "completed", "cancelled"].includes(prescription.status)) {
+    return false;
   }
 
-  const now = new Date().toISOString()
-  const prescription = prescriptions[prescriptionIndex];
+  // Enforce that the prescription is assigned to this pharmacy and ready for pickup
+  if (!prescription.pharmacyId || prescription.pharmacyId !== pharmacyId) {
+    return false;
+  }
+  if (prescription.status !== "ready_for_pickup") {
+    return false;
+  }
+
+  // Enforce prescription validity (default 30 days if not specified)
+  const validityDays = typeof prescription.prescriptionValidityPeriod === 'number' && prescription.prescriptionValidityPeriod > 0
+    ? prescription.prescriptionValidityPeriod
+    : 30;
+  const createdAtMs = new Date(prescription.createdAt).getTime();
+  if (Date.now() > createdAtMs + validityDays * 24 * 60 * 60 * 1000) {
+    return false;
+  }
+
+  // Verify pharmacy user and verification status
+  const user = getUserById(pharmacyId);
+  if (!user || user.role !== 'pharmacy' || !user.isVerified) {
+    return false;
+  }
+
+  const now = new Date().toISOString();
+  // Enforce state machine
+  if (!allowTransition(prescription.status, 'dispensed')) {
+    return false;
+  }
+
   prescriptions[prescriptionIndex] = {
     ...prescriptions[prescriptionIndex],
-    status: "dispensed",
+    status: 'dispensed',
     pharmacyId: pharmacyId,
     dispensedAt: now,
     updatedAt: now,
     lastStatusChangedAt: now
+  };
+
+  savePrescriptions(prescriptions);
+
+  // Log activity
+  logActivity({
+    userId: pharmacyId,
+    userName: user.name,
+    userRole: user.role as 'patient' | 'doctor' | 'pharmacy' | 'admin',
+    facilityId: user.facilityId,
+    prescriptionId: prescriptionId,
+    action: 'PRESCRIPTION_DISPENSED',
+    details: `Prescription ${prescriptionId} dispensed by ${user.name}`,
+    metadata: { prescriptionId }
+  });
+
+  // Log pharmacy activity
+  const pharmacyActivities = getPharmacyActivities();
+  const today = new Date().toISOString().split('T')[0];
+  let todayActivity = pharmacyActivities.find(activity =>
+    activity.pharmacyId === pharmacyId &&
+    activity.facilityId === user.facilityId &&
+    activity.id.startsWith(today)
+  );
+
+  if (todayActivity) {
+    // Update existing activity
+    todayActivity.prescriptionsDispensed += 1;
+    if (prescription.isControlledSubstance) {
+      todayActivity.controlledSubstancesDispensed += 1;
+    }
+    todayActivity.lastActivityTimestamp = now;
+
+    // Save updated activities
+    savePharmacyActivities(pharmacyActivities);
+  } else {
+    // Create new activity record
+    logPharmacyActivity({
+      pharmacyId: pharmacyId,
+      facilityId: user.facilityId || '',
+      facilityCode: '', // Would be looked up from facility data
+      prescriptionsDispensed: 1,
+      controlledSubstancesDispensed: prescription.isControlledSubstance ? 1 : 0,
+      stockoutsReported: 0,
+      unusualDispensingPatterns: false,
+      highValueDispensing: 0,
+      duplicatePrescriptionsFilled: 0,
+      licenseVerificationStatus: user.isVerified ? 'verified' : 'invalid',
+      revenueGenerated: 0,
+      insuranceClaimsProcessed: 0,
+      rejectedClaims: 0,
+      lastActivityTimestamp: now
+    });
   }
 
-  savePrescriptions(prescriptions)
-  
-  // Log activity
-  const user = getUserById(pharmacyId)
-  if (user) {
-    logActivity({
-      userId: pharmacyId,
-      userName: user.name,
-      userRole: user.role as "patient" | "doctor" | "pharmacy" | "admin",
-      facilityId: user.facilityId,
-      prescriptionId: prescriptionId,
-      action: "PRESCRIPTION_DISPENSED",
-      details: `Prescription ${prescriptionId} dispensed by ${user.name}`,
-      metadata: { prescriptionId }
-    })
-    
-    // Log pharmacy activity
-    const pharmacyActivities = getPharmacyActivities();
-    const today = new Date().toISOString().split('T')[0];
-    let todayActivity = pharmacyActivities.find(activity => 
-      activity.pharmacyId === pharmacyId && 
-      activity.facilityId === user.facilityId &&
-      activity.id.startsWith(today)
-    );
-    
-    if (todayActivity) {
-      // Update existing activity
-      todayActivity.prescriptionsDispensed += 1;
-      if (prescription.isControlledSubstance) {
-        todayActivity.controlledSubstancesDispensed += 1;
-      }
-      todayActivity.lastActivityTimestamp = now;
-      
-      // Save updated activities
-      savePharmacyActivities(pharmacyActivities);
-    } else {
-      // Create new activity record
-      logPharmacyActivity({
-        pharmacyId: pharmacyId,
-        facilityId: user.facilityId || "",
-        facilityCode: "", // Would be looked up from facility data
-        prescriptionsDispensed: 1,
-        controlledSubstancesDispensed: prescription.isControlledSubstance ? 1 : 0,
-        stockoutsReported: 0,
-        unusualDispensingPatterns: false,
-        highValueDispensing: 0,
-        duplicatePrescriptionsFilled: 0,
-        licenseVerificationStatus: user.isVerified ? "verified" : "invalid",
-        revenueGenerated: 0,
-        insuranceClaimsProcessed: 0,
-        rejectedClaims: 0,
-        lastActivityTimestamp: now
-      });
-    }
-  }
-  
-  return true
+  return true;
 }
 
 // Facility Functions
@@ -1169,38 +1225,70 @@ export function generatePrescriptionQRCode(prescriptionId: string): string {
 
 // Verify QR code for prescription pickup
 export function verifyPrescriptionQRCode(prescriptionId: string, qrCode: string): boolean {
-  const prescription = getPrescriptionById(prescriptionId)
-  if (!prescription || prescription.qrCode !== qrCode) return false
-  
-  // Update prescription status
-  const prescriptions = getPrescriptions()
-  const prescriptionIndex = prescriptions.findIndex(p => p.id === prescriptionId)
-  
-  if (prescriptionIndex === -1) return false
-  
+  const prescription = getPrescriptionById(prescriptionId);
+  if (!prescription) return false;
+
+  // Token format: EPRESCRIBE_PICKUP_<prescriptionId>_<timestamp>
+  if (!prescription.qrCode || prescription.qrCode !== qrCode) return false;
+  const match = qrCode.match(/^EPRESCRIBE_PICKUP_(.+)_(\d+)$/);
+  if (!match) return false;
+  const tokenRxId = match[1];
+  const tokenTs = parseInt(match[2], 10);
+  if (tokenRxId !== prescriptionId || Number.isNaN(tokenTs)) return false;
+
+  // Short-lived token expiry (15 minutes)
+  const maxAgeMs = 15 * 60 * 1000;
+  if (Date.now() - tokenTs > maxAgeMs) return false;
+
+  // Disallow invalid states
+  if (["dispensed", "completed", "cancelled"].includes(prescription.status)) return false;
+
+  // Allow only from accepted or ready_for_pickup states; prefer ready_for_pickup
+  if (!(prescription.status === 'ready_for_pickup' || prescription.status === 'accepted')) return false;
+
+  // Enforce prescription validity (default 30 days)
+  const validityDays = typeof prescription.prescriptionValidityPeriod === 'number' && prescription.prescriptionValidityPeriod > 0
+    ? prescription.prescriptionValidityPeriod
+    : 30;
+  const createdAtMs = new Date(prescription.createdAt).getTime();
+  if (Date.now() > createdAtMs + validityDays * 24 * 60 * 60 * 1000) {
+    return false;
+  }
+
+  // Update status to dispensed as part of pickup verification
+  const prescriptions = getPrescriptions();
+  const prescriptionIndex = prescriptions.findIndex(p => p.id === prescriptionId);
+  if (prescriptionIndex === -1) return false;
+
+  const nowIso = new Date().toISOString();
+  // Enforce state machine
+  if (!allowTransition(prescriptions[prescriptionIndex].status, 'dispensed')) {
+    return false;
+  }
+
   prescriptions[prescriptionIndex] = {
     ...prescriptions[prescriptionIndex],
     qrVerified: true,
-    qrVerifiedAt: new Date().toISOString(),
-    status: "completed",
-    completedAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    lastStatusChangedAt: new Date().toISOString()
-  }
-  
-  savePrescriptions(prescriptions)
-  
+    qrVerifiedAt: nowIso,
+    status: 'dispensed',
+    dispensedAt: nowIso,
+    updatedAt: nowIso,
+    lastStatusChangedAt: nowIso
+  };
+
+  savePrescriptions(prescriptions);
+
   // Log the activity
   logActivity({
     userId: prescription.patientId,
-    userName: getUserById(prescription.patientId)?.name || "Unknown Patient",
-    userRole: "patient",
-    action: "PRESCRIPTION_PICKUP_VERIFIED",
+    userName: getUserById(prescription.patientId)?.name || 'Unknown Patient',
+    userRole: 'patient',
+    action: 'PRESCRIPTION_PICKUP_VERIFIED',
     details: `Prescription ${prescriptionId} pickup verified with QR code`,
     metadata: { prescriptionId, qrCode }
-  })
-  
-  return true
+  });
+
+  return true;
 }
 
 

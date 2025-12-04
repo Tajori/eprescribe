@@ -1,36 +1,82 @@
 import { NextResponse } from 'next/server';
-import { acceptPharmacyResponse } from '@/lib/store';
+import { getUserById, getPrescriptionById, getPrescriptions, savePrescriptions, allowTransition } from '@/lib/store';
+
+// Dev-only auth: expects Authorization: Bearer <userId>
+function getAuthUser(request: Request) {
+  const auth = request.headers.get('authorization') || '';
+  const m = auth.match(/Bearer\s+(.*)/i);
+  if (!m) return null;
+  const user = getUserById(m[1]);
+  return user || null;
+}
 
 export async function POST(
   request: Request,
   { params }: { params: { id: string } }
 ) {
   try {
+    const user = getAuthUser(request);
+    if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+    const rx = getPrescriptionById(params.id);
+    if (!rx) return NextResponse.json({ error: 'Prescription not found' }, { status: 404 });
+
+    // Ownership: only the patient who owns the prescription
+    if (user.role !== 'patient' || user.id !== rx.patientId) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
     const { action } = await request.json();
-    
+    if (!action || (action !== 'accept' && action !== 'reject')) {
+      return NextResponse.json({ error: 'Invalid action. Must be "accept" or "reject"' }, { status: 400 });
+    }
+
+    // Prevent changes in finalized states
+    if (['dispensed', 'completed', 'cancelled'].includes(rx.status)) {
+      return NextResponse.json({ error: 'Invalid state' }, { status: 409 });
+    }
+
+    // Only allow response from pharmacy_responded
+    if (rx.status !== 'pharmacy_responded') {
+      return NextResponse.json({ error: 'Invalid state: must be pharmacy_responded' }, { status: 409 });
+    }
+
+    const list = getPrescriptions();
+    const idx = list.findIndex(p => p.id === rx.id);
+    if (idx === -1) return NextResponse.json({ error: 'Prescription not found' }, { status: 404 });
+
+    const now = new Date().toISOString();
+
     if (action === 'accept') {
-      const updatedPrescription = acceptPharmacyResponse(params.id);
-      
-      if (!updatedPrescription) {
-        return NextResponse.json(
-          { error: 'Prescription not found' },
-          { status: 404 }
-        );
+      if (!allowTransition(list[idx].status as any, 'accepted' as any)) {
+        return NextResponse.json({ error: `Invalid state transition from ${list[idx].status} to accepted` }, { status: 409 });
       }
-      
-      return NextResponse.json(updatedPrescription);
-    } else if (action === 'reject') {
-      // In a real implementation, you might want to implement rejection logic
-      // For now, we'll just return a success response
-      return NextResponse.json({ 
-        message: 'Prescription response rejected',
-        prescriptionId: params.id 
-      });
+      const updated = {
+        ...list[idx],
+        status: 'accepted' as const,
+        patientAcceptedAt: now,
+        updatedAt: now,
+        lastStatusChangedAt: now
+      };
+      list[idx] = updated;
+      savePrescriptions(list);
+      return NextResponse.json(updated);
     } else {
-      return NextResponse.json(
-        { error: 'Invalid action. Must be "accept" or "reject"' },
-        { status: 400 }
-      );
+      // reject: revert to pending and clear pharmacy assignment
+      if (!allowTransition(list[idx].status as any, 'pending' as any)) {
+        return NextResponse.json({ error: `Invalid state transition from ${list[idx].status} to pending` }, { status: 409 });
+      }
+      const updated = {
+        ...list[idx],
+        status: 'pending' as const,
+        pharmacyId: undefined,
+        sentToPharmacyAt: undefined,
+        updatedAt: now,
+        lastStatusChangedAt: now
+      };
+      list[idx] = updated;
+      savePrescriptions(list);
+      return NextResponse.json(updated);
     }
   } catch (error) {
     console.error('Error processing patient response:', error);
