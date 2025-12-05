@@ -483,7 +483,7 @@ export function getPrescriptions(): Prescription[] {
   return prescriptions ? JSON.parse(prescriptions) : [];
 }
 
-export function getPrescriptionById(id: string): Prescription | null {
+function __getPrescriptionById_internal(id: string): Prescription | null {
   const prescriptions = getPrescriptions();
   return prescriptions.find(p => p.id === id) || null;
 }
@@ -1201,7 +1201,7 @@ export function patientAcceptsPharmacyResponse(prescriptionId: string, patientId
 export function generatePrescriptionQRCode(prescriptionId: string): string {
   // In a real implementation, this would generate an actual QR code
   // For now, we'll generate a simple string identifier
-  const prescription = getPrescriptionById(prescriptionId)
+  const prescription = __getPrescriptionById_internal(prescriptionId)
   if (!prescription) return ""
   
   const qrCode = `EPRESCRIBE_PICKUP_${prescriptionId}_${Date.now()}`
@@ -1225,7 +1225,7 @@ export function generatePrescriptionQRCode(prescriptionId: string): string {
 
 // Verify QR code for prescription pickup
 export function verifyPrescriptionQRCode(prescriptionId: string, qrCode: string): boolean {
-  const prescription = getPrescriptionById(prescriptionId);
+  const prescription = __getPrescriptionById_internal(prescriptionId);
   if (!prescription) return false;
 
   // Token format: EPRESCRIBE_PICKUP_<prescriptionId>_<timestamp>
@@ -2164,7 +2164,7 @@ function parseDurationToDays(duration: string): number {
 
 // Submit electronic prior authorization (ePA)
 export function submitPriorAuthorization(prescriptionId: string, medication: string, patientId: string, doctorId: string, additionalInfo?: Partial<PriorAuthorization>): PriorAuthorization {
-  const prescription = getPrescriptionById(prescriptionId)
+  const prescription = __getPrescriptionById_internal(prescriptionId)
   const doctor = getUserById(doctorId)
   
   const priorAuth: PriorAuthorization = {
@@ -2204,7 +2204,7 @@ export function submitPriorAuthorization(prescriptionId: string, medication: str
 
 // Get clinical decision alerts for a prescription
 export function getClinicalDecisionAlertsForPrescription(prescriptionId: string): ClinicalDecisionAlert[] {
-  const prescription = getPrescriptionById(prescriptionId)
+  const prescription = __getPrescriptionById_internal(prescriptionId)
   if (!prescription) return []
   
   // In a real system, we would cache these alerts or store them with the prescription
@@ -2359,7 +2359,7 @@ export function addDigitalSignatureToPrescription(
 
 // Verify prescription signature for EPCS compliance
 export function verifyPrescriptionSignature(prescriptionId: string): boolean {
-  const prescription = getPrescriptionById(prescriptionId)
+  const prescription = __getPrescriptionById_internal(prescriptionId)
   if (!prescription) return false
   
   // Check if signature exists and is verified
@@ -3091,10 +3091,9 @@ function getEstimatedDrugPrice(drugName: string): number {
   return parseFloat((Math.random() * 50 + 10).toFixed(2))
 }
 
-// Get prescription by ID
+// Get prescription by ID (single exported wrapper)
 export function getPrescriptionById(prescriptionId: string): Prescription | null {
-  const prescriptions = getPrescriptions()
-  return prescriptions.find(p => p.id === prescriptionId) || null
+  return __getPrescriptionById_internal(prescriptionId)
 }
 
 // Get prescription history/audit trail
