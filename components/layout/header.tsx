@@ -24,10 +24,13 @@ export function Header() {
   }
 
   return (
-    <header className="border-b bg-white">
-      <div className="container mx-auto px-4 py-4 flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <h1 className="text-2xl font-bold">ePrescribe</h1>
+    <header className="site-header sticky top-0 z-40">
+      <div className="container flex items-center justify-between py-3">
+        <div className="flex items-center gap-3">
+          <div className="rounded-full bg-primary w-10 h-10 flex items-center justify-center shadow">
+            <span className="text-primary-foreground font-semibold">EP</span>
+          </div>
+          <h1 className="site-title">ePrescribe</h1>
         </div>
 
         <div className="flex items-center gap-4">

@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Building2 } from 'lucide-react'
 import { getPendingDoctor, completeDoctorLogin, getFacilities, type Facility } from "@/lib/store"
+import FacilityChip from '@/components/ui/facility-chip'
 import { useToast } from "@/hooks/use-toast"
 import { useLanguage } from "@/lib/i18n"
 import { Header } from "@/components/layout/header"
@@ -18,6 +19,7 @@ export default function ChooseFacilityPage() {
   const { t } = useLanguage()
   const [facilities, setFacilities] = useState<Facility[]>([])
   const [selectedFacility, setSelectedFacility] = useState<string>("")
+  const [filter, setFilter] = useState<string>("")
   const [manualCode, setManualCode] = useState<string>("")
   const [isLoading, setIsLoading] = useState(false)
   const [pendingDoctor, setPendingDoctor] = useState(getPendingDoctor())
@@ -106,36 +108,32 @@ export default function ChooseFacilityPage() {
               {facilities.length > 0 && (
                 <div className="space-y-3">
                   <Label>{t("doctor.selectFacilityCode")}</Label>
+
+                  <div className="flex items-center gap-3">
+                    <Input
+                      placeholder={t("doctor.searchFacilityPlaceholder")}
+                      value={filter}
+                      onChange={(e) => setFilter(e.target.value)}
+                    />
+                  </div>
+
                   <div className="grid gap-3">
-                    {facilities.map((facility) => (
-                      <div
-                        key={facility.id}
-                        onClick={() => {
-                          setSelectedFacility(facility.code)
-                          setManualCode("")
-                        }}
-                        className={`p-4 border-2 rounded-lg cursor-pointer transition-colors ${
-                          selectedFacility === facility.code
-                            ? "border-teal-600 bg-teal-50"
-                            : "border-gray-200 hover:border-teal-300"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <div>
-                            <p className="font-semibold">{facility.name}</p>
-                            <p className="text-sm text-muted-foreground">{facility.location}</p>
-                          </div>
-                          <div className="text-right">
-                            <p className="text-xs text-muted-foreground">
-                              {t("doctor.facilityCode")}
-                            </p>
-                            <p className="font-mono font-bold text-teal-600">
-                              {facility.code}
-                            </p>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
+                    {facilities
+                      .filter(f => {
+                        const q = filter.trim().toLowerCase()
+                        if (!q) return true
+                        return f.name.toLowerCase().includes(q) || f.code.toLowerCase().includes(q) || (f.location || '').toLowerCase().includes(q)
+                      })
+                      .map((facility) => (
+                        <FacilityChip
+                          key={facility.id}
+                          name={facility.name}
+                          code={facility.code}
+                          location={facility.location}
+                          selected={selectedFacility === facility.code}
+                          onClick={() => { setSelectedFacility(facility.code); setManualCode("") }}
+                        />
+                      ))}
                   </div>
                 </div>
               )}

@@ -1,10 +1,10 @@
-import { NextResponse } from 'next/server';
+import { NextResponse, NextRequest } from 'next/server';
 import { getUserById, getPrescriptionById, allowTransition, getPrescriptions, savePrescriptions } from '@/lib/store';
 import { verifyQrToken, consumeJti } from '@/lib/token';
 
 // Dev-only auth: expects Authorization: Bearer <userId>
-function getAuthUser(request: Request) {
-  const auth = request.headers.get('authorization') || '';
+function getAuthUser(request: NextRequest | Request) {
+  const auth = (request.headers as any).get('authorization') || '';
   const m = auth.match(/Bearer\s+(.*)/i);
   if (!m) return null;
   const user = getUserById(m[1]);
@@ -12,8 +12,8 @@ function getAuthUser(request: Request) {
 }
 
 export async function POST(
-  request: Request,
-  { params }: { params: { id: string } }
+  request: NextRequest,
+  context: { params: any }
 ): Promise<Response> {
   try {
     const user = getAuthUser(request);
@@ -25,7 +25,7 @@ export async function POST(
     }
 
     // Ensure this pharmacy is assigned to the prescription
-    const rx = getPrescriptionById(params.id);
+    const rx = getPrescriptionById(context.params?.id ?? context.params);
     if (!rx) {
       return NextResponse.json({ ok: false, code: 'NOT_FOUND', error: 'Prescription not found' }, { status: 404 });
     }
@@ -43,7 +43,7 @@ export async function POST(
     if (!verification.ok || !verification.payload) {
       return NextResponse.json({ ok: false, code: 'INVALID_TOKEN', error: 'Invalid or expired token' }, { status: 422 });
     }
-    if (verification.payload.rx !== params.id) {
+    if (verification.payload.rx !== (context.params?.id ?? context.params)) {
       return NextResponse.json({ ok: false, code: 'TOKEN_MISMATCH', error: 'Token does not match prescription' }, { status: 422 });
     }
 

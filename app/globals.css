@@ -37,3 +37,91 @@ body {
 * {
   border-color: hsl(var(--color-border));
 }
+
+/* Container width used across the app */
+.container {
+  max-width: 1100px;
+  margin-left: auto;
+  margin-right: auto;
+  padding-left: 1rem;
+  padding-right: 1rem;
+}
+
+/* Utility classes mapped to design tokens used by components */
+.bg-primary { background-color: hsl(var(--color-primary)); }
+.text-primary-foreground { color: hsl(var(--color-primary-foreground)); }
+.bg-destructive { background-color: hsl(var(--color-destructive)); }
+.text-destructive-foreground { color: hsl(var(--color-destructive-foreground)); }
+.bg-card { background-color: hsl(var(--color-card)); }
+.text-card-foreground { color: hsl(var(--color-card-foreground)); }
+.text-muted-foreground { color: hsl(var(--color-muted-foreground)); }
+.border-input { border-color: hsl(var(--color-input)); }
+.ring-primary { box-shadow: 0 0 0 4px hsla(var(--color-ring), 0.12); }
+
+/* Basic shadows used by small UI surfaces */
+.shadow { box-shadow: 0 6px 18px rgba(16,24,40,0.06); }
+.shadow-sm { box-shadow: 0 4px 12px rgba(16,24,40,0.04); }
+
+/* Focus / accessibility tokens */
+:root {
+  --focus-ring-color: var(--color-ring);
+  --focus-ring-width: 3px;
+}
+
+/* Utility: visible focus outline for keyboard users */
+.focus-outline:focus-visible {
+  outline: var(--focus-ring-width) solid hsl(var(--focus-ring-color));
+  outline-offset: 3px;
+}
+
+/* Utility: subtle ring using box-shadow (used by some components) */
+.focus-ring:focus-visible {
+  box-shadow: 0 0 0 4px hsla(var(--focus-ring-color), 0.12);
+}
+
+/* Compact card helper used by Card compact prop */
+.card-compact {
+  padding: 0.75rem;
+}
+
+/* Elevated card variant for emphasis */
+.card-elevated {
+  box-shadow: 0 12px 30px rgba(16,24,40,0.12);
+  border-color: rgba(0,0,0,0.04);
+}
+
+/* Site header and title */
+.site-header {
+  background: linear-gradient(180deg, rgba(255,255,255,0.8), rgba(255,255,255,0.7));
+  backdrop-filter: blur(6px);
+  border-bottom: 1px solid hsl(var(--color-border));
+}
+.site-title {
+  font-weight: 700;
+  font-size: 1.25rem;
+  letter-spacing: -0.02em;
+}
+
+/* Page container used by pages */
+.page {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 1.25rem;
+}
+
+/* Form elements */
+input[type="text"], input[type="email"], input[type="password"], textarea, select {
+  border: 1px solid hsl(var(--color-input));
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  background: hsl(var(--color-background));
+  color: hsl(var(--color-foreground));
+  outline: none;
+}
+input:focus, textarea:focus, select:focus { box-shadow: 0 0 0 4px hsla(var(--color-ring), 0.12); }
+
+/* Responsive helpers */
+@media (max-width: 640px) {
+  .container { padding-left: 0.75rem; padding-right: 0.75rem; }
+  .site-title { font-size: 1rem; }
+}

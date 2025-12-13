@@ -1,9 +1,9 @@
-import { NextResponse } from 'next/server';
+import { NextResponse, NextRequest } from 'next/server';
 import { getUserById, getPrescriptionById, getPrescriptions, savePrescriptions, allowTransition } from '@/lib/store';
 
 // Dev-only auth: expects Authorization: Bearer <userId>
-function getAuthUser(request: Request) {
-  const auth = request.headers.get('authorization') || '';
+function getAuthUser(request: NextRequest | Request) {
+  const auth = (request.headers as any).get('authorization') || '';
   const m = auth.match(/Bearer\s+(.*)/i);
   if (!m) return null;
   const user = getUserById(m[1]);
@@ -11,14 +11,14 @@ function getAuthUser(request: Request) {
 }
 
 export async function POST(
-  request: Request,
-  { params }: { params: { id: string } }
+  request: NextRequest,
+  context: { params: any }
 ) {
   try {
     const user = getAuthUser(request);
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-    const rx = getPrescriptionById(params.id);
+    const rx = getPrescriptionById(context.params?.id ?? context.params);
     if (!rx) return NextResponse.json({ error: 'Prescription not found' }, { status: 404 });
 
     // Ownership: only the patient who owns the prescription

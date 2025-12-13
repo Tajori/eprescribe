@@ -34,3 +34,19 @@ You can check out [the Next.js GitHub repository](https://github.com/vercel/next
 The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
 
 Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+
+## Tests & CI ✅
+
+Run typecheck locally:
+
+```bash
+npm run typecheck
+```
+
+Run the test suite (Vitest):
+
+```bash
+npm test -- --run
+```
+
+There is an integration smoke test under `tests/integration/smoke.integration.test.ts` and unit tests under `tests/unit`. CI is configured in `.github/workflows/ci.yml` to run `npm ci`, `npm run typecheck` and `npm test -- --run` on pushes and PRs to `main`.

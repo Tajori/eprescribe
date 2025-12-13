@@ -30,6 +30,7 @@ import {
   checkPatientAllergies,
   queryPrescriptionBenefit
 } from "@/lib/store"
+import MedicationSelect from '@/components/ui/medication-select'
 import { useToast } from "@/hooks/use-toast"
 import { useLanguage } from "@/lib/i18n"
 import { Header } from "@/components/layout/header"
@@ -520,12 +521,10 @@ export default function NewPrescriptionPage() {
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <div className="space-y-2">
                               <Label>Medication Name *</Label>
-                              <Input
-                                type="text"
-                                placeholder="e.g., Paracetamol"
+                              <MedicationSelect
                                 value={medication.name}
-                                onChange={(e) => updateMedication(index, "name", e.target.value)}
-                                required
+                                placeholder="e.g., Paracetamol"
+                                onChange={(v) => updateMedication(index, "name", v)}
                               />
                             </div>
 

@@ -1,9 +1,9 @@
-import { NextResponse } from 'next/server';
+import { NextResponse, NextRequest } from 'next/server';
 import { getUserById, getPrescriptionById, getPrescriptions, savePrescriptions, allowTransition } from '@/lib/store';
 
 // Dev-only auth: expects Authorization: Bearer <userId>
-function getAuthUser(request: Request) {
-  const auth = request.headers.get('authorization') || '';
+function getAuthUser(request: NextRequest | Request) {
+  const auth = (request.headers as any).get('authorization') || '';
   const m = auth.match(/Bearer\s+(.*)/i);
   if (!m) return null;
   const user = getUserById(m[1]);
@@ -11,8 +11,8 @@ function getAuthUser(request: Request) {
 }
 
 export async function POST(
-  request: Request,
-  { params }: { params: { id: string } }
+  request: NextRequest,
+  context: { params: any }
 ) {
   try {
     const user = getAuthUser(request);
@@ -20,7 +20,7 @@ export async function POST(
     if (user.role !== 'pharmacy' || !user.isVerified) {
       return NextResponse.json({ error: 'Forbidden: verified pharmacy required' }, { status: 403 });
     }
-    if (user.id !== params.id) {
+    if (user.id !== context.params?.id && user.id !== context.params) {
       return NextResponse.json({ error: 'Forbidden: pharmacy id mismatch' }, { status: 403 });
     }
 

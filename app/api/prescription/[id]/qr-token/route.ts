@@ -1,10 +1,10 @@
-import { NextResponse } from 'next/server'
+import { NextResponse, NextRequest } from 'next/server'
 import { getUserById, getPrescriptionById } from '@/lib/store'
 import { newQrPayload, signQrPayload } from '@/lib/token'
 
 // Dev-only auth: expects Authorization: Bearer <userId>
-function getAuthUser(request: Request) {
-  const auth = request.headers.get('authorization') || ''
+function getAuthUser(request: NextRequest | Request) {
+  const auth = (request.headers as any).get('authorization') || ''
   const m = auth.match(/Bearer\s+(.*)/i)
   if (!m) return null
   const user = getUserById(m[1])
@@ -18,14 +18,14 @@ function isExpired(createdAt: string, validityDays?: number): boolean {
 }
 
 export async function POST(
-  request: Request,
-  { params }: { params: { id: string } }
+  request: NextRequest,
+  context: { params: any }
 ): Promise<Response> {
   try {
     const user = getAuthUser(request)
     if (!user) return NextResponse.json({ ok: false, code: 'UNAUTHORIZED', error: 'Unauthorized' }, { status: 401 })
 
-    const id = params?.id
+    const id = context.params?.id ?? context.params
     if (!id || typeof id !== 'string' || id.trim().length === 0) {
       return NextResponse.json({ ok: false, code: 'BAD_PARAMS', error: 'Invalid prescription id' }, { status: 400 })
     }
