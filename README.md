@@ -50,3 +50,5 @@ npm test -- --run
 ```
 
 There is an integration smoke test under `tests/integration/smoke.integration.test.ts` and unit tests under `tests/unit`. CI is configured in `.github/workflows/ci.yml` to run `npm ci`, `npm run typecheck` and `npm test -- --run` on pushes and PRs to `main`.
+
+Minimum Node version: **Node 20.19.0** or newer is required for the current dependency set (we recommend using Node 20 LTS or newer). If you're running older Node versions (e.g., Node 18) you may see engine errors or test failures after recent dependency upgrades.
