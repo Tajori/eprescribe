@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { saveUsers, saveFacilities, savePrescriptions, getUsers, getFacilities, getPrescriptions, type User, type Facility, type Prescription } from '@/lib/store'
+import { connectToMongo, saveUsersToMongo } from '@/lib/mongo'
 
 export async function POST(request: Request): Promise<Response> {
   try {
@@ -8,6 +9,10 @@ export async function POST(request: Request): Promise<Response> {
     if (!isDev) {
       return NextResponse.json({ ok: false, code: 'FORBIDDEN', error: 'Seeding is disabled outside development' }, { status: 403 });
     }
+
+    // Connect to MongoDB
+    const uri = process.env.MONGO_URI || 'mongodb://localhost:27017/eprescribe'
+    await connectToMongo(uri)
 
     // Optional token guard for demos (set DEV_SEED_TOKEN to require header)
     const requiredToken = process.env.DEV_SEED_TOKEN;
@@ -129,21 +134,20 @@ export async function POST(request: Request): Promise<Response> {
       },
     ]
 
-    // Compute final arrays depending on mode
-    const finalUsers = modeParam === 'append' ? [...getUsers(), ...users] : users;
-    const finalFacilities = modeParam === 'append' ? [...getFacilities(), ...facilities] : facilities;
-    const finalPrescriptions = modeParam === 'append' ? [...getPrescriptions(), ...prescriptions] : prescriptions;
-
-    saveUsers(finalUsers)
-    saveFacilities(finalFacilities)
-    savePrescriptions(finalPrescriptions)
+    // Save to MongoDB
+    await saveUsersToMongo(users)
+    
+    // Also save to localStorage for client-side functions
+    saveUsers(users)
+    saveFacilities(facilities)
+    savePrescriptions(prescriptions)
 
     return NextResponse.json({
       ok: true,
       mode: modeParam,
-      users: finalUsers.length,
-      facilities: finalFacilities.length,
-      prescriptions: finalPrescriptions.length,
+      users: users.length,
+      facilities: facilities.length,
+      prescriptions: prescriptions.length,
     })
   } catch (error) {
     console.error('Seed error:', error);

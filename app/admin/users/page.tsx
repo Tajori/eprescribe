@@ -4,9 +4,6 @@ import { useEffect, useState, useRef } from "react"
 import { useRouter } from "next/navigation"
 import { 
   getCurrentUser, 
-  getUsers,
-  getFacilities,
-  createUser,
   updateUser,
   deleteUser,
   type User,
@@ -44,7 +41,7 @@ export default function UserManagementPage() {
     name: "",
     email: "",
     password: "",
-    role: "patient" as "patient" | "doctor" | "pharmacy" | "admin",
+    role: "patient" as "patient" | "doctor" | "pharmacy" | "admin" | "facility",
     facilityId: ""
   })
 
@@ -62,21 +59,36 @@ export default function UserManagementPage() {
     }
     
     setCurrentUser(user)
-    setUsers(getUsers())
-    setFacilities(getFacilities())
+    // Load users and facilities from server (Mongo)
+    ;(async () => {
+      try {
+        const [usersRes, facilitiesRes] = await Promise.all([
+          fetch('/api/users', { cache: 'no-store' }),
+          fetch('/api/facilities', { cache: 'no-store' })
+        ])
+        const usersData = await usersRes.json()
+        const facilitiesData = await facilitiesRes.json()
+        if (usersRes.ok) {
+          setUsers(usersData.users || [])
+        } else {
+          toast({ variant: 'destructive', title: 'Error', description: usersData.error || 'Failed to load users' })
+        }
+        if (facilitiesRes.ok) {
+          setFacilities(facilitiesData.facilities || [])
+        } else {
+          toast({ variant: 'destructive', title: 'Error', description: facilitiesData.error || 'Failed to load facilities' })
+        }
+      } catch (e) {
+        toast({ variant: 'destructive', title: 'Error', description: 'Failed to load users/facilities' })
+      }
+    })()
     /* eslint-enable react-hooks/exhaustive-deps, react-hooks/set-state-in-effect */
   }, [router])
 
   // Handle form submission for adding a user
-  const handleAddUser = () => {
+  const handleAddUser = async () => {
     if (!userForm.name || !userForm.email || !userForm.password) {
       toast({ variant: "destructive", title: "Error", description: "All fields are required" })
-      return
-    }
-
-    const existingUser = users.find(u => u.email === userForm.email)
-    if (existingUser) {
-      toast({ variant: "destructive", title: "Error", description: "Email already exists" })
       return
     }
 
@@ -88,12 +100,27 @@ export default function UserManagementPage() {
       facilityId: userForm.facilityId || undefined
     }
 
-    createUser(userData)
-    toast({ title: "Success", description: "User created successfully" })
-    setIsAddingUser(false)
-    resetForm()
-    setUsers(getUsers())
-    setFacilities(getFacilities())
+    try {
+      const res = await fetch('/api/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(userData)
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        toast({ variant: 'destructive', title: 'Error', description: data.error || 'Failed to create user' })
+        return
+      }
+      toast({ title: 'Success', description: 'User created successfully' })
+      setIsAddingUser(false)
+      resetForm()
+      // Refresh users from server
+      const refresh = await fetch('/api/users', { cache: 'no-store' })
+      const refreshData = await refresh.json()
+      if (refresh.ok) setUsers(refreshData.users || [])
+    } catch (e) {
+      toast({ variant: 'destructive', title: 'Error', description: 'Failed to create user' })
+    }
   }
 
   // Handle form submission for editing a user
@@ -218,15 +245,16 @@ export default function UserManagementPage() {
                       id="role"
                       className="w-full px-3 py-2 border rounded-md"
                       value={userForm.role}
-                      onChange={(e) => setUserForm({...userForm, role: e.target.value as "patient" | "doctor" | "pharmacy" | "admin"})}
+                      onChange={(e) => setUserForm({...userForm, role: e.target.value as "patient" | "doctor" | "pharmacy" | "admin" | "facility"})}
                     >
                       <option value="patient">Patient</option>
                       <option value="doctor">Doctor</option>
+                      <option value="facility">Facility</option>
                       <option value="pharmacy">Pharmacy</option>
                       <option value="admin">Admin</option>
                     </select>
                   </div>
-                  {(userForm.role === "doctor" || userForm.role === "pharmacy") && (
+                  {(userForm.role === "doctor" || userForm.role === "pharmacy" || userForm.role === "facility") && (
                     <div>
                       <Label htmlFor="facility">Facility</Label>
                       <select
@@ -306,15 +334,16 @@ export default function UserManagementPage() {
                       id="edit-role"
                       className="w-full px-3 py-2 border rounded-md"
                       value={userForm.role}
-                      onChange={(e) => setUserForm({...userForm, role: e.target.value as "patient" | "doctor" | "pharmacy" | "admin"})}
+                      onChange={(e) => setUserForm({...userForm, role: e.target.value as "patient" | "doctor" | "pharmacy" | "admin" | "facility"})}
                     >
                       <option value="patient">Patient</option>
                       <option value="doctor">Doctor</option>
+                      <option value="facility">Facility</option>
                       <option value="pharmacy">Pharmacy</option>
                       <option value="admin">Admin</option>
                     </select>
                   </div>
-                  {(userForm.role === "doctor" || userForm.role === "pharmacy") && (
+                  {(userForm.role === "doctor" || userForm.role === "pharmacy" || userForm.role === "facility") && (
                     <div>
                       <Label htmlFor="edit-facility">Facility</Label>
                       <select

@@ -21,6 +21,7 @@ export interface QrPayload {
   rx: string
   exp: number // epoch ms
   jti: string
+  tenant_id?: string
   // Optional pharmacy binding can be added later: ph: string
 }
 
@@ -64,9 +65,10 @@ export function consumeJti(jti: string) {
   USED_JTIS.add(jti)
 }
 
-export function newQrPayload(rx: string, ttlMs: number = 15 * 60 * 1000): QrPayload {
+export function newQrPayload(rx: string, tenant_id?: string, ttlMs: number = 15 * 60 * 1000): QrPayload {
   return {
     rx,
+    tenant_id,
     exp: Date.now() + ttlMs,
     jti: randomBytes(16).toString('hex'),
   }

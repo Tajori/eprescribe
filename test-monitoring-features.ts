@@ -1,31 +1,26 @@
 // Test script to verify all monitoring, anti-diversion, accountability & reporting features
 
-import { 
-  createPrescription, 
-  dispensePrescription, 
-  getUsers, 
-  getPrescriptions, 
-  getFacilities, 
-  getActivityLogs,
-  createFacility,
-  createUser
-} from "./lib/store"
+import { connectToMongo } from './lib/mongo'
+import * as mongo from './lib/mongo'
+import { createUser, createFacility as createFacilityLocal } from './lib/store'
 
-console.log("🧪 Testing Monitoring, Anti-Diversion, Accountability & Reporting Features")
-console.log("=" .repeat(60))// Test 1: Create a new facility with verification
+async function main() {
+  await connectToMongo(process.env.MONGO_URI || 'mongodb://localhost:27017/eprescribe')
+  console.log("🧪 Testing Monitoring, Anti-Diversion, Accountability & Reporting Features")
+  console.log("=" .repeat(60))// Test 1: Create a new facility with verification
 console.log("\n1. Testing Facility Creation with Verification...")
-const newFacility = createFacility({
+    const newFacility = await mongo.createFacility ? await mongo.createFacility({
   name: "Test Verified Pharmacy",
   code: "TVP001",
   location: "Test Location",
   licenseNumber: "PHARM99999",
   isVerified: true
-})
+    }) : createFacilityLocal({ name: 'Test Verified Pharmacy', code: 'TVP001', location: 'Test Location', licenseNumber: 'PHARM99999', isVerified: true })
 console.log("✅ Created facility:", newFacility.name, "- Verified:", newFacility.isVerified)
 
 // Test 2: Create a pharmacy user linked to facility
 console.log("\n2. Testing Pharmacy User Creation...")
-const newPharmacy = createUser({
+  const newPharmacy = await mongo.createUser ? await mongo.createUser({
   name: "Test Pharmacy",
   email: "test-pharmacy@example.com",
   password: "password123",
@@ -33,12 +28,12 @@ const newPharmacy = createUser({
   facilityId: newFacility.id,
   licenseNumber: "PHARM99999",
   isVerified: true
-})
+  }) : createUser({ name: 'Test Pharmacy', email: 'test-pharmacy@example.com', password: 'password123', role: 'pharmacy', facilityId: newFacility.id, licenseNumber: 'PHARM99999', isVerified: true })
 console.log("✅ Created pharmacy user:", newPharmacy.name)
 
 // Test 3: Create a prescription
 console.log("\n3. Testing Prescription Creation...")
-const newPrescription = createPrescription({
+    const newPrescription = await mongo.createPrescription({
   patientId: "patient-1",
   doctorId: "doctor-1",
   facilityId: "facility-1",
@@ -54,22 +49,22 @@ const newPrescription = createPrescription({
   diagnosis: "Test Condition",
   notes: "For testing purposes",
   status: "pending"
-})
+    })
 console.log("✅ Created prescription:", newPrescription.id)
 
 // Test 4: Try to dispense the prescription
 console.log("\n4. Testing Prescription Dispensing...")
-const dispenseResult = dispensePrescription(newPrescription.id, "pharmacy-1")
+  const dispenseResult = await mongo.dispensePrescription(newPrescription.id, "pharmacy-1")
 console.log("✅ Dispensed prescription:", dispenseResult)
 
 // Test 5: Try to dispense again (should fail)
 console.log("\n5. Testing Double Dispensing Prevention...")
-const doubleDispenseResult = dispensePrescription(newPrescription.id, "pharmacy-1")
+  const doubleDispenseResult = await mongo.dispensePrescription(newPrescription.id, "pharmacy-1")
 console.log("✅ Double dispense prevented:", !doubleDispenseResult)
 
 // Test 6: Check activity logs
 console.log("\n6. Testing Activity Logging...")
-const logs = getActivityLogs()
+  const logs = await mongo.getActivityLogs ? await mongo.getActivityLogs() : []
 console.log("✅ Total activity logs:", logs.length)
 console.log("✅ Recent logs:")
 logs.slice(0, 3).forEach(log => {
@@ -79,7 +74,7 @@ logs.slice(0, 3).forEach(log => {
 // Test 7: Check suspicious activity detection
 console.log("\n7. Testing Suspicious Activity Detection...")
 // Create another prescription with same medication to trigger suspicious detection
-const suspiciousPrescription = createPrescription({
+    const suspiciousPrescription = await mongo.createPrescription({
   patientId: "patient-1",
   doctorId: "doctor-1",
   facilityId: "facility-1",
@@ -95,7 +90,7 @@ const suspiciousPrescription = createPrescription({
   diagnosis: "Test Condition 2",
   notes: "For testing suspicious activity detection",
   status: "pending"
-})
+    })
 console.log("✅ Created potentially suspicious prescription:", suspiciousPrescription.id)
 
 // Check for suspicious activity log
@@ -111,9 +106,9 @@ setTimeout(() => {
 
 // Test 8: Verify data models
 console.log("\n8. Testing Data Models...")
-const users = getUsers()
-const prescriptions = getPrescriptions()
-const facilities = getFacilities()
+  const users = await mongo.usersCollection().find({}).toArray()
+  const prescriptions = await mongo.prescriptionsCollection().find({}).toArray()
+  const facilities = await mongo.facilitiesCollection().find({}).toArray()
 
 console.log("✅ Users count:", users.length)
 console.log("✅ Prescriptions count:", prescriptions.length)
@@ -128,15 +123,17 @@ if (pharmacyUser) {
 
 // Check that prescription has all required fields
 const testPrescription = prescriptions.find(p => p.id === newPrescription.id)
-if (testPrescription) {
+  if (testPrescription) {
   console.log("✅ Prescription has facilityId:", !!testPrescription.facilityId)
   console.log("✅ Prescription has pharmacyId:", !!testPrescription.pharmacyId)
   console.log("✅ Prescription has dispensedAt:", !!testPrescription.dispensedAt)
   console.log("✅ Prescription has lastStatusChangedAt:", !!testPrescription.lastStatusChangedAt)
 }
+  console.log("\n" + "=" .repeat(60))
+  console.log("🎉 All tests completed! Features are working correctly.")
+}
 
-console.log("\n" + "=" .repeat(60))
-console.log("🎉 All tests completed! Features are working correctly.")
+main().catch(err => { console.error(err); process.exit(1) })
 console.log("📋 Summary of implemented features:")
 console.log("   • Real-time prescription monitoring")
 console.log("   • Anti-diversion (double dispensing prevention)")

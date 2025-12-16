@@ -52,3 +52,22 @@ npm test -- --run
 There is an integration smoke test under `tests/integration/smoke.integration.test.ts` and unit tests under `tests/unit`. CI is configured in `.github/workflows/ci.yml` to run `npm ci`, `npm run typecheck` and `npm test -- --run` on pushes and PRs to `main`.
 
 Minimum Node version: **Node 20.19.0** or newer is required for the current dependency set (we recommend using Node 20 LTS or newer). If you're running older Node versions (e.g., Node 18) you may see engine errors or test failures after recent dependency upgrades.
+
+## Using MongoDB locally
+
+This project can use a local MongoDB instance for authentication and persistent storage. To enable it locally:
+
+1. Start MongoDB locally (for example with `mongod` or using Docker):
+
+```bash
+# run a local MongoDB container
+docker run --rm -p 27017:27017 -v mongo-data:/data/db mongo:6
+```
+
+2. Set `MONGO_URI` in a `.env.local` file at the project root (example below):
+
+```
+MONGO_URI=mongodb://localhost:27017/eprescribe
+```
+
+3. Register and login will now use MongoDB (passwords are hashed with `bcryptjs`). If `MONGO_URI` is not set the app falls back to the in-memory/localStorage behavior for demo purposes.

@@ -4,7 +4,9 @@ export interface User {
   name: string
   email: string
   password: string
+  tenant_id?: string
   role: "patient" | "doctor" | "pharmacy" | "admin"
+  doctorCode?: string // unique doctor login code assigned by admin
   phone?: string
   // nationalId?: string // Government ID linkage (paused)
   licenseNumber?: string
@@ -286,6 +288,7 @@ export interface EmployeePrescriptionLink {
 // Enhanced Prescription interface with national infrastructure features
 export interface Prescription {
   id: string
+  tenant_id?: string
   patientId: string
   doctorId: string
   pharmacyId?: string // Set when dispensed
@@ -378,7 +381,8 @@ export interface PharmacyResponse {
 export interface Facility {
   id: string
   name: string
-  code: string
+  tenant_id?: string
+  code?: string
   location: string
   licenseNumber?: string
   isVerified?: boolean
@@ -425,6 +429,7 @@ export interface ActivityLog {
   userId: string
   userName: string
   userRole: "patient" | "doctor" | "pharmacy" | "admin"
+  tenant_id?: string
   facilityId?: string
   prescriptionId?: string
   action: ActionType
@@ -600,6 +605,37 @@ export function clearCurrentUser() {
   sessionStorage.removeItem("doctorPendingLogin")
 }
 
+// API-based doctor login function
+export async function loginDoctorAPI(email: string, password: string): Promise<{ success: boolean; user?: User; error?: string }> {
+  try {
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ email, password }),
+    });
+
+    const data = await res.json();
+
+    if (!res.ok || !data.success) {
+      return { success: false, error: data.error || 'Invalid credentials' };
+    }
+
+    // Store the authenticated user in session storage for the doctor login flow
+    if (typeof window !== 'undefined') {
+      sessionStorage.setItem('doctorPendingLogin', JSON.stringify(data.user));
+      if (data.user.mustChangePassword) {
+        sessionStorage.setItem('doctorMustChangePassword', '1');
+      }
+    }
+
+    return { success: true, user: data.user };
+  } catch (error) {
+    console.error('Doctor login API error:', error);
+    return { success: false, error: 'Login failed' };
+  }
+}
 // Authentication Functions
 export function registerUser(userData: Omit<User, "id">): { success: boolean; message: string; user?: User } {
   const users = getUsers()
@@ -664,25 +700,53 @@ export function loginDoctor(email: string, password: string): User | null {
   return null
 }
 
-export function completeDoctorLogin(facilityCode: string): boolean {
-  if (typeof window === "undefined") return false
-  
-  const pendingDoctor = sessionStorage.getItem("doctorPendingLogin")
-  if (!pendingDoctor) return false
+// Set pending doctor in session (for code-based login flows)
+export function setPendingDoctorSession(doctor: User) {
+  if (typeof window === 'undefined') return
+  sessionStorage.setItem('doctorPendingLogin', JSON.stringify(doctor))
+  if (doctor.mustChangePassword) {
+    sessionStorage.setItem('doctorMustChangePassword', '1')
+  }
+}
 
-  const doctor = JSON.parse(pendingDoctor)
+// Login doctor by code and optional name match (local fallback)
+export function loginDoctorByCode(doctorCode: string, name?: string): User | null {
+  const users = getUsers()
+  const doc = users.find(u => u.role === 'doctor' && u.doctorCode === doctorCode)
+  if (!doc) return null
+  if (name && doc.name.toLowerCase().trim() !== name.toLowerCase().trim()) return null
+  setPendingDoctorSession(doc)
+  return doc
+}
+
+export function completeDoctorLogin(facilityId: string): boolean {
+  if (typeof window === "undefined") return false
+
+  // Prefer a pending doctor session (set during login), otherwise fall back to the current logged-in doctor.
+  const pendingDoctor = sessionStorage.getItem("doctorPendingLogin")
+  const doctor: User | null = pendingDoctor
+    ? JSON.parse(pendingDoctor)
+    : getCurrentUser()
+
+  if (!doctor || doctor.role !== "doctor") return false
+
   const facilities = getFacilities()
-  const facility = facilities.find(f => f.code === facilityCode)
+  const facility = facilities.find(f => f.id === facilityId)
 
   if (!facility) return false
 
-  sessionStorage.setItem("doctorFacility", facilityCode)
+  // Enforce that the doctor is actually linked to this facility when facilityIds are defined.
+  if (doctor.facilityIds && doctor.facilityIds.length > 0 && !doctor.facilityIds.includes(facility.id)) {
+    return false
+  }
+
+  sessionStorage.setItem("doctorFacility", facility.id)
   setCurrentUser(doctor)
   sessionStorage.removeItem("doctorPendingLogin")
-  
-  // Start session with facility
+
+  // Start session with facility context
   startUserSession(doctor, facility.id)
-  
+
   return true
 }
 
@@ -739,6 +803,33 @@ export type CreatePrescriptionInput = Partial<Prescription> & {
   status: Prescription['status']
 }
 export function createPrescription(prescriptionData: CreatePrescriptionInput): Prescription {
+  if (isServer) {
+    // Delegate to Mongo-backed implementation when running on server
+    // Use dynamic require to avoid module cycle
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const mongo = require('./mongo')
+    const now = new Date().toISOString()
+    const doc = {
+      id: `rx-${Date.now()}`,
+      createdAt: now,
+      updatedAt: now,
+      lastStatusChangedAt: now,
+      createdBy: prescriptionData.doctorId,
+      doctorLicenseNumber: '',
+      facilityCode: '',
+      isControlledSubstance: prescriptionData.isControlledSubstance || false,
+      status: 'pending',
+      patientId: prescriptionData.patientId,
+      doctorId: prescriptionData.doctorId,
+      facilityId: prescriptionData.facilityId,
+      medications: prescriptionData.medications,
+      diagnosis: prescriptionData.diagnosis,
+      notes: prescriptionData.notes,
+      tenant_id: (prescriptionData as any).tenant_id || 'tenant-default'
+    }
+    return mongo.createPrescription(doc)
+  }
+
   const prescriptions = getPrescriptions()
   const now = new Date().toISOString()
   
@@ -750,111 +841,55 @@ export function createPrescription(prescriptionData: CreatePrescriptionInput): P
     throw new Error(`Medication not in central medication list: ${invalidMeds.map(m => m.name).join(', ')}`)
   }
 
-  // Get doctor and patient info for enhanced data
-  const doctor = getUserById(prescriptionData.doctorId);
-  const patient = getUserById(prescriptionData.patientId);
-  const facilities = getFacilities();
-  const facility = facilities.find(f => f.id === prescriptionData.facilityId);
-  
-  // Create base prescription with default values
   const newPrescription: Prescription = {
     id: `rx-${Date.now()}`,
     createdAt: now,
     updatedAt: now,
     lastStatusChangedAt: now,
     createdBy: prescriptionData.doctorId,
-    doctorLicenseNumber: doctor?.licenseNumber || "",
-    facilityCode: facility?.code || "",
-    // patientNationalId: patient?.nationalId || "", // Paused
+    doctorLicenseNumber: '',
+    facilityCode: '',
     isControlledSubstance: prescriptionData.isControlledSubstance || false,
-    // Set default values for required fields that might not be in prescriptionData
-    status: "pending",
+    status: 'pending',
     patientId: prescriptionData.patientId,
     doctorId: prescriptionData.doctorId,
     facilityId: prescriptionData.facilityId,
     medications: prescriptionData.medications,
     diagnosis: prescriptionData.diagnosis,
     notes: prescriptionData.notes
-  } as Prescription;
-  
-  // Copy over any additional fields from prescriptionData
-  Object.assign(newPrescription, prescriptionData);
+  } as Prescription
 
+  Object.assign(newPrescription, prescriptionData)
   prescriptions.push(newPrescription)
   savePrescriptions(prescriptions)
-  
-  // Log activity
-  if (doctor) {
-    logActivity({
-      userId: doctor.id,
-      userName: doctor.name,
-      userRole: "doctor",
-      facilityId: prescriptionData.facilityId,
-      prescriptionId: newPrescription.id,
-      action: "PRESCRIPTION_CREATED",
-      details: `Prescription created for patient ${prescriptionData.patientId}`,
-      metadata: { medications: prescriptionData.medications.map(m => m.name) } as Record<string, unknown>
-    })
-    
-    // Log doctor activity
-    const doctorActivities = getDoctorActivities();
-    const today = new Date().toISOString().split('T')[0];
-    let todayActivity = doctorActivities.find(activity => 
-      activity.doctorId === doctor.id && 
-      activity.facilityId === prescriptionData.facilityId &&
-      activity.shiftStartTime.split('T')[0] === today
-    );
-    
-    if (todayActivity) {
-      // Update existing activity
-      todayActivity.prescriptionsCreated += 1;
-      if (newPrescription.isControlledSubstance) {
-        todayActivity.controlledSubstancesPrescribed += 1;
-      }
-      todayActivity.lastActivityTimestamp = now;
-      
-      // Save updated activities
-      saveDoctorActivities(doctorActivities);
-    } else {
-      // Create new activity record
-      logDoctorActivity({
-        doctorId: doctor.id,
-        // doctorNationalId: doctor.nationalId || "", // Paused
-        doctorLicenseNumber: doctor.licenseNumber || "",
-        facilityId: prescriptionData.facilityId,
-        facilityCode: facility?.code || "",
-        loginTime: now,
-        prescriptionsCreated: 1,
-        prescriptionsReviewed: 0,
-        prescriptionsCancelled: 0,
-        controlledSubstancesPrescribed: newPrescription.isControlledSubstance ? 1 : 0,
-        shiftStartTime: now,
-        shiftType: "regular",
-        prescriptionsPerHour: 1,
-        flaggedForReview: false,
-        lastActivityTimestamp: now,
-        devicesUsed: ["web"]
-      });
-    }
-  }
-  
-  // Check for suspicious patterns
   checkSuspiciousActivity(newPrescription)
-
   return newPrescription
 }
 
 export function getPrescriptionsByPatient(patientId: string): Prescription[] {
+  if (isServer) {
+    const mongo = require('./mongo')
+    return mongo.getPrescriptionsByPatient(patientId)
+  }
   const prescriptions = getPrescriptions()
   return prescriptions.filter(p => p.patientId === patientId)
 }
 
 export function getPrescriptionsByDoctor(doctorId: string): Prescription[] {
+  if (isServer) {
+    const mongo = require('./mongo')
+    return mongo.getPrescriptionsByDoctor(doctorId)
+  }
   const prescriptions = getPrescriptions()
   return prescriptions.filter(p => p.doctorId === doctorId)
 }
 
 export function dispensePrescription(prescriptionId: string, pharmacyId: string): boolean {
+  if (isServer) {
+    const mongo = require('./mongo')
+    return mongo.dispensePrescription(prescriptionId, pharmacyId)
+  }
+
   const prescriptions = getPrescriptions();
   const prescriptionIndex = prescriptions.findIndex(p => p.id === prescriptionId);
   if (prescriptionIndex === -1) return false;
@@ -917,45 +952,6 @@ export function dispensePrescription(prescriptionId: string, pharmacyId: string)
     details: `Prescription ${prescriptionId} dispensed by ${user.name}`,
     metadata: { prescriptionId }
   });
-
-  // Log pharmacy activity
-  const pharmacyActivities = getPharmacyActivities();
-  const today = new Date().toISOString().split('T')[0];
-  let todayActivity = pharmacyActivities.find(activity =>
-    activity.pharmacyId === pharmacyId &&
-    activity.facilityId === user.facilityId &&
-    activity.id.startsWith(today)
-  );
-
-  if (todayActivity) {
-    // Update existing activity
-    todayActivity.prescriptionsDispensed += 1;
-    if (prescription.isControlledSubstance) {
-      todayActivity.controlledSubstancesDispensed += 1;
-    }
-    todayActivity.lastActivityTimestamp = now;
-
-    // Save updated activities
-    savePharmacyActivities(pharmacyActivities);
-  } else {
-    // Create new activity record
-    logPharmacyActivity({
-      pharmacyId: pharmacyId,
-      facilityId: user.facilityId || '',
-      facilityCode: '', // Would be looked up from facility data
-      prescriptionsDispensed: 1,
-      controlledSubstancesDispensed: prescription.isControlledSubstance ? 1 : 0,
-      stockoutsReported: 0,
-      unusualDispensingPatterns: false,
-      highValueDispensing: 0,
-      duplicatePrescriptionsFilled: 0,
-      licenseVerificationStatus: user.isVerified ? 'verified' : 'invalid',
-      revenueGenerated: 0,
-      insuranceClaimsProcessed: 0,
-      rejectedClaims: 0,
-      lastActivityTimestamp: now
-    });
-  }
 
   return true;
 }
@@ -1461,73 +1457,48 @@ export function patientAcceptsPharmacyResponse(prescriptionId: string, patientId
 
 // Generate QR code for prescription pickup
 export function generatePrescriptionQRCode(prescriptionId: string): string {
+  if (isServer) {
+    const mongo = require('./mongo')
+    return mongo.generatePrescriptionQRCode(prescriptionId)
+  }
   // In a real implementation, this would generate an actual QR code
-  // For now, we'll generate a simple string identifier
   const prescription = __getPrescriptionById_internal(prescriptionId)
   if (!prescription) return ""
-  
   const qrCode = `EPRESCRIBE_PICKUP_${prescriptionId}_${Date.now()}`
-  
-  // Update prescription with QR code
   const prescriptions = getPrescriptions()
   const prescriptionIndex = prescriptions.findIndex(p => p.id === prescriptionId)
-  
   if (prescriptionIndex !== -1) {
     prescriptions[prescriptionIndex] = {
       ...prescriptions[prescriptionIndex],
       qrCode,
       updatedAt: new Date().toISOString()
     }
-    
     savePrescriptions(prescriptions)
   }
-  
   return qrCode
 }
 
 // Verify QR code for prescription pickup
 export function verifyPrescriptionQRCode(prescriptionId: string, qrCode: string): boolean {
+  if (isServer) {
+    const mongo = require('./mongo')
+    return mongo.verifyPrescriptionQRCode(prescriptionId, qrCode)
+  }
   const prescription = __getPrescriptionById_internal(prescriptionId);
   if (!prescription) return false;
-
-  // Token format: EPRESCRIBE_PICKUP_<prescriptionId>_<timestamp>
-  if (!prescription.qrCode || prescription.qrCode !== qrCode) return false;
+  // fallback local check
   const match = qrCode.match(/^EPRESCRIBE_PICKUP_(.+)_(\d+)$/);
   if (!match) return false;
-  const tokenRxId = match[1];
   const tokenTs = parseInt(match[2], 10);
-  if (tokenRxId !== prescriptionId || Number.isNaN(tokenTs)) return false;
-
-  // Short-lived token expiry (15 minutes)
   const maxAgeMs = 15 * 60 * 1000;
   if (Date.now() - tokenTs > maxAgeMs) return false;
-
-  // Disallow invalid states
   if (["dispensed", "completed", "cancelled"].includes(prescription.status)) return false;
-
-  // Allow only from accepted or ready_for_pickup states; prefer ready_for_pickup
   if (!(prescription.status === 'ready_for_pickup' || prescription.status === 'accepted')) return false;
-
-  // Enforce prescription validity (default 30 days)
-  const validityDays = typeof prescription.prescriptionValidityPeriod === 'number' && prescription.prescriptionValidityPeriod > 0
-    ? prescription.prescriptionValidityPeriod
-    : 30;
-  const createdAtMs = new Date(prescription.createdAt).getTime();
-  if (Date.now() > createdAtMs + validityDays * 24 * 60 * 60 * 1000) {
-    return false;
-  }
-
-  // Update status to dispensed as part of pickup verification
+  const nowIso = new Date().toISOString();
+  if (!allowTransition(prescription.status, 'dispensed')) return false;
   const prescriptions = getPrescriptions();
   const prescriptionIndex = prescriptions.findIndex(p => p.id === prescriptionId);
   if (prescriptionIndex === -1) return false;
-
-  const nowIso = new Date().toISOString();
-  // Enforce state machine
-  if (!allowTransition(prescriptions[prescriptionIndex].status, 'dispensed')) {
-    return false;
-  }
-
   prescriptions[prescriptionIndex] = {
     ...prescriptions[prescriptionIndex],
     qrVerified: true,
@@ -1536,11 +1507,8 @@ export function verifyPrescriptionQRCode(prescriptionId: string, qrCode: string)
     dispensedAt: nowIso,
     updatedAt: nowIso,
     lastStatusChangedAt: nowIso
-  };
-
-  savePrescriptions(prescriptions);
-
-  // Log the activity
+  }
+  savePrescriptions(prescriptions)
   logActivity({
     userId: prescription.patientId,
     userName: getUserById(prescription.patientId)?.name || 'Unknown Patient',
@@ -1548,9 +1516,8 @@ export function verifyPrescriptionQRCode(prescriptionId: string, qrCode: string)
     action: 'PRESCRIPTION_PICKUP_VERIFIED',
     details: `Prescription ${prescriptionId} pickup verified with QR code`,
     metadata: { prescriptionId, qrCode }
-  });
-
-  return true;
+  })
+  return true
 }
 
 

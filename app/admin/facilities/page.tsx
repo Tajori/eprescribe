@@ -4,7 +4,6 @@ import { useEffect, useState, useRef } from "react"
 import { useRouter } from "next/navigation"
 import { 
   getCurrentUser, 
-  getFacilities,
   updateFacility,
   deleteFacility,
   type Facility
@@ -39,7 +38,6 @@ export default function FacilityManagementPage() {
   const [editingFacilityId, setEditingFacilityId] = useState<string | null>(null)
   const [facilityForm, setFacilityForm] = useState({
     name: "",
-    code: "",
     location: "",
     licenseNumber: "",
     isVerified: false
@@ -59,39 +57,70 @@ export default function FacilityManagementPage() {
     }
     
     setCurrentUser(user)
-    setFacilities(getFacilities())
+    ;(async () => {
+      try {
+        const res = await fetch('/api/facilities', { cache: 'no-store' })
+        const data = await res.json()
+        if (res.ok) {
+          setFacilities(data.facilities || [])
+        } else {
+          toast({ variant: 'destructive', title: 'Error', description: data.error || 'Failed to load facilities' })
+        }
+      } catch (e) {
+        toast({ variant: 'destructive', title: 'Error', description: 'Failed to load facilities' })
+      }
+    })()
     /* eslint-enable react-hooks/exhaustive-deps, react-hooks/set-state-in-effect */
   }, [router])
 
   // Handle form submission for adding a facility
   const handleAddFacility = () => {
-    if (!facilityForm.name || !facilityForm.code || !facilityForm.location) {
+    if (!facilityForm.name || !facilityForm.location) {
       toast({ variant: "destructive", title: "Error", description: "All fields are required" })
       return
     }
 
-    const existingFacility = facilities.find(f => f.code === facilityForm.code)
-    if (existingFacility) {
-      toast({ variant: "destructive", title: "Error", description: "Facility code already exists" })
-      return
-    }
+    // auto-generate a facility code (kept internal, not shown in UI)
+    const generatedCode = `FAC-${facilityForm.name.replace(/\s+/g, "-").toUpperCase().slice(0, 10)}-${Date.now()}`
 
     // Create new facility object
     const newFacility: Facility = {
       id: `facility-${Date.now()}`,
       name: facilityForm.name,
-      code: facilityForm.code,
+      code: generatedCode,
       location: facilityForm.location,
       licenseNumber: facilityForm.licenseNumber || undefined,
       isVerified: facilityForm.isVerified
     };
 
-    // In a real app, this would be an API call
-    // For now, we'll just update the local state
-    setFacilities([...facilities, newFacility]);
-    toast({ title: "Success", description: "Facility created successfully" })
-    setIsAddingFacility(false)
-    resetForm()
+    ;(async () => {
+      try {
+        const res = await fetch('/api/facilities', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: facilityForm.name,
+            location: facilityForm.location,
+            licenseNumber: facilityForm.licenseNumber,
+            isVerified: facilityForm.isVerified
+          })
+        })
+        const data = await res.json()
+        if (!res.ok) {
+          toast({ variant: 'destructive', title: 'Error', description: data.error || 'Failed to create facility' })
+          return
+        }
+        toast({ title: 'Success', description: 'Facility created successfully' })
+        // Refresh list
+        const refresh = await fetch('/api/facilities', { cache: 'no-store' })
+        const refreshData = await refresh.json()
+        if (refresh.ok) setFacilities(refreshData.facilities || [])
+        setIsAddingFacility(false)
+        resetForm()
+      } catch (e) {
+        toast({ variant: 'destructive', title: 'Error', description: 'Failed to create facility' })
+      }
+    })()
   }
 
   // Handle form submission for editing a facility
@@ -115,7 +144,6 @@ export default function FacilityManagementPage() {
   const resetForm = () => {
     setFacilityForm({
       name: "",
-      code: "",
       location: "",
       licenseNumber: "",
       isVerified: false
@@ -127,7 +155,6 @@ export default function FacilityManagementPage() {
     setEditingFacilityId(facility.id)
     setFacilityForm({
       name: facility.name,
-      code: facility.code,
       location: facility.location,
       licenseNumber: facility.licenseNumber || "",
       isVerified: facility.isVerified || false
@@ -171,15 +198,6 @@ export default function FacilityManagementPage() {
                       value={facilityForm.name}
                       onChange={(e) => setFacilityForm({...facilityForm, name: e.target.value})}
                       placeholder="Enter facility name"
-                    />
-                  </div>
-                  <div>
-                    <Label htmlFor="code">Facility Code</Label>
-                    <Input
-                      id="code"
-                      value={facilityForm.code}
-                      onChange={(e) => setFacilityForm({...facilityForm, code: e.target.value.toUpperCase()})}
-                      placeholder="Enter unique code"
                     />
                   </div>
                   <div>
@@ -368,6 +386,37 @@ export default function FacilityManagementPage() {
                         onClick={() => startEditingFacility(facility)}
                       >
                         <Edit className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => router.push(`/admin/facilities/${facility.id}/doctors`)}
+                      >
+                        Manage Doctors
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={async () => {
+                          const email = prompt('Facility admin email')
+                          if (!email) return
+                          const password = prompt('Facility admin password (temporary)')
+                          if (!password) return
+                          try {
+                            const res = await fetch('/api/users', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ name: facility.name + ' Account', email, password, role: 'facility', facilityId: facility.id })
+                            })
+                            const body = await res.json()
+                            if (!res.ok) throw new Error(body.error || 'Failed')
+                            alert('Facility account created')
+                          } catch (err) {
+                            alert('Failed to create facility account')
+                          }
+                        }}
+                      >
+                        Create Account
                       </Button>
                       <Button 
                         size="sm" 
