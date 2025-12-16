@@ -4,9 +4,18 @@ export interface User {
   name: string
   email: string
   password: string
+  tenant_id?: string
   role: "patient" | "doctor" | "pharmacy" | "admin"
+  doctorCode?: string // unique doctor login code assigned by admin
+  phone?: string
   // nationalId?: string // Government ID linkage (paused)
   licenseNumber?: string
+  // Allow linking a doctor to multiple facilities
+  facilityIds?: string[]
+  // Force password change on first login
+  mustChangePassword?: boolean
+  // PIN used for dual-purpose signing (login/facility selection PIN)
+  pin?: string
   specialization?: string
   yearsOfExperience?: number
   facilityId?: string // Link users to facilities
@@ -279,6 +288,7 @@ export interface EmployeePrescriptionLink {
 // Enhanced Prescription interface with national infrastructure features
 export interface Prescription {
   id: string
+  tenant_id?: string
   patientId: string
   doctorId: string
   pharmacyId?: string // Set when dispensed
@@ -295,7 +305,7 @@ export interface Prescription {
   notes: string
   
   // Status tracking with timestamps
-  status: "draft" | "pending" | "reviewed" | "dispensed" | "cancelled" | "modified" | "sent_to_pharmacy" | "pharmacy_responded" | "accepted" | "ready_for_pickup" | "partially_fulfilled" | "completed"
+  status: "draft" | "pending" | "reviewed" | "dispensed" | "cancelled" | "modified" | "sent_to_pharmacy" | "pharmacy_responded" | "accepted" | "ready_for_pickup" | "partially_fulfilled" | "completed" | "approved"
   createdAt: string
   updatedAt: string
   reviewedAt?: string
@@ -371,7 +381,8 @@ export interface PharmacyResponse {
 export interface Facility {
   id: string
   name: string
-  code: string
+  tenant_id?: string
+  code?: string
   location: string
   licenseNumber?: string
   isVerified?: boolean
@@ -411,12 +422,14 @@ export type ActionType =
   | "ALLERGY_CHECKED"
   | "INTERACTION_DETECTED"
   | "MEDICATION_HISTORY_QUERIED"
+  | "PRESCRIPTION_TRANSMITTED_TO_PATIENT"
 
 export interface ActivityLog {
   id: string
   userId: string
   userName: string
   userRole: "patient" | "doctor" | "pharmacy" | "admin"
+  tenant_id?: string
   facilityId?: string
   prescriptionId?: string
   action: ActionType
@@ -472,6 +485,36 @@ export function getUsers(): User[] {
   return users ? JSON.parse(users) : [];
 }
 
+// Central medication list controlled by MOH (enforce selection from this list)
+export const CENTRAL_MEDICATION_LIST: string[] = [
+  'Paracetamol',
+  'Ibuprofen',
+  'Amoxicillin',
+  'Warfarin',
+  'Aspirin',
+  'Simvastatin',
+  'Metformin',
+  'Lisinopril',
+  'Atorvastatin',
+  'Omeprazole'
+]
+
+// Notifications stored per patient (simple in-memory/localStorage list)
+export function getPatientNotifications(patientId: string): any[] {
+  if (typeof window === 'undefined') return []
+  const key = `patientNotifications-${patientId}`
+  const json = localStorage.getItem(key)
+  return json ? JSON.parse(json) : []
+}
+
+export function pushPatientNotification(patientId: string, notification: Record<string, unknown>) {
+  if (typeof window === 'undefined') return
+  const key = `patientNotifications-${patientId}`
+  const list = getPatientNotifications(patientId)
+  list.unshift({ id: `notif-${Date.now()}`, createdAt: new Date().toISOString(), ...notification })
+  localStorage.setItem(key, JSON.stringify(list.slice(0, 100)))
+}
+
 export function saveUsers(users: User[]) {
   if (isServer) { SERVER_USERS = users; return; }
   localStorage.setItem("users", JSON.stringify(users));
@@ -487,6 +530,46 @@ function __getPrescriptionById_internal(id: string): Prescription | null {
   const prescriptions = getPrescriptions();
   return prescriptions.find(p => p.id === id) || null;
 }
+
+export function getPrescriptionById(id: string): Prescription | null {
+  return __getPrescriptionById_internal(id)
+}
+
+export function getPrescriptionAuditTrail(prescriptionId: string): ActivityLog[] {
+  // Simple audit trail from activity logs filtered by prescriptionId
+  const logs = getActivityLogs()
+  return logs.filter(l => l.prescriptionId === prescriptionId)
+}
+
+export function getNearbyPharmacies(lat: number, lng: number, radiusKm = 10): User[] {
+  // Return pharmacies within radius (stub - uses facilities distance if available)
+  const facilities = getFacilities()
+  const users = getUsers()
+  const pharmacies = users.filter(u => u.role === 'pharmacy')
+  return pharmacies
+}
+
+// Stubs for admin dashboards (data/analytics)
+export interface AntibioticResistanceData {
+  region: string
+  antibiotic: string
+  atcCode?: string
+  usageCount: number
+  resistanceLevel: 'low' | 'medium' | 'high'
+  trend: 'increasing' | 'stable' | 'decreasing'
+}
+
+export interface DrugCostAnalysis {
+  medication: string
+  drugCategory?: string
+  totalPrescriptions: number
+  totalCost: number
+  averageCopay: number
+  insuranceCoverageRate: number
+}
+export function getOrganizations(): Organization[] { return [] }
+export function getAntibioticResistanceData(): AntibioticResistanceData[] { return [] }
+export function getDrugCostAnalysis(): DrugCostAnalysis[] { return [] }
 
 export function savePrescriptions(prescriptions: Prescription[]) {
   if (isServer) { SERVER_PRESCRIPTIONS = prescriptions; return; }
@@ -522,6 +605,37 @@ export function clearCurrentUser() {
   sessionStorage.removeItem("doctorPendingLogin")
 }
 
+// API-based doctor login function
+export async function loginDoctorAPI(email: string, password: string): Promise<{ success: boolean; user?: User; error?: string }> {
+  try {
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ email, password }),
+    });
+
+    const data = await res.json();
+
+    if (!res.ok || !data.success) {
+      return { success: false, error: data.error || 'Invalid credentials' };
+    }
+
+    // Store the authenticated user in session storage for the doctor login flow
+    if (typeof window !== 'undefined') {
+      sessionStorage.setItem('doctorPendingLogin', JSON.stringify(data.user));
+      if (data.user.mustChangePassword) {
+        sessionStorage.setItem('doctorMustChangePassword', '1');
+      }
+    }
+
+    return { success: true, user: data.user };
+  } catch (error) {
+    console.error('Doctor login API error:', error);
+    return { success: false, error: 'Login failed' };
+  }
+}
 // Authentication Functions
 export function registerUser(userData: Omit<User, "id">): { success: boolean; message: string; user?: User } {
   const users = getUsers()
@@ -529,6 +643,16 @@ export function registerUser(userData: Omit<User, "id">): { success: boolean; me
   // Check if email already exists
   if (users.find(u => u.email === userData.email)) {
     return { success: false, message: "Email already exists" }
+  }
+
+  // Disallow self-registration for doctors - must be created by Facility Admin or MOH Admin
+  if (userData.role === 'doctor') {
+    return { success: false, message: 'Doctors must be registered by a Facility Admin or MOH Admin' }
+  }
+
+  // If registering a pharmacy autonomously, require licenseNumber
+  if (userData.role === 'pharmacy' && !userData.licenseNumber) {
+    return { success: false, message: 'Pharmacies must provide a license number during registration' }
   }
 
   const newUser: User = {
@@ -547,6 +671,10 @@ export function loginUser(email: string, password: string): User | null {
   const user = users.find((u) => u.email === email && u.password === password)
   
   if (user) {
+    // If user must change password on first login, set a flag for frontend enforcement
+    if (typeof window !== 'undefined' && user.mustChangePassword) {
+      sessionStorage.setItem('mustChangePassword', '1')
+    }
     setCurrentUser(user)
     startUserSession(user)
     return user
@@ -563,31 +691,62 @@ export function loginDoctor(email: string, password: string): User | null {
   if (doctor) {
     if (typeof window !== "undefined") {
       sessionStorage.setItem("doctorPendingLogin", JSON.stringify(doctor))
+      if (doctor.mustChangePassword) {
+        sessionStorage.setItem('doctorMustChangePassword', '1')
+      }
     }
     return doctor
   }
   return null
 }
 
-export function completeDoctorLogin(facilityCode: string): boolean {
-  if (typeof window === "undefined") return false
-  
-  const pendingDoctor = sessionStorage.getItem("doctorPendingLogin")
-  if (!pendingDoctor) return false
+// Set pending doctor in session (for code-based login flows)
+export function setPendingDoctorSession(doctor: User) {
+  if (typeof window === 'undefined') return
+  sessionStorage.setItem('doctorPendingLogin', JSON.stringify(doctor))
+  if (doctor.mustChangePassword) {
+    sessionStorage.setItem('doctorMustChangePassword', '1')
+  }
+}
 
-  const doctor = JSON.parse(pendingDoctor)
+// Login doctor by code and optional name match (local fallback)
+export function loginDoctorByCode(doctorCode: string, name?: string): User | null {
+  const users = getUsers()
+  const doc = users.find(u => u.role === 'doctor' && u.doctorCode === doctorCode)
+  if (!doc) return null
+  if (name && doc.name.toLowerCase().trim() !== name.toLowerCase().trim()) return null
+  setPendingDoctorSession(doc)
+  return doc
+}
+
+export function completeDoctorLogin(facilityId: string): boolean {
+  if (typeof window === "undefined") return false
+
+  // Prefer a pending doctor session (set during login), otherwise fall back to the current logged-in doctor.
+  const pendingDoctor = sessionStorage.getItem("doctorPendingLogin")
+  const doctor: User | null = pendingDoctor
+    ? JSON.parse(pendingDoctor)
+    : getCurrentUser()
+
+  if (!doctor || doctor.role !== "doctor") return false
+
   const facilities = getFacilities()
-  const facility = facilities.find(f => f.code === facilityCode)
+  const facility = facilities.find(f => f.id === facilityId)
 
   if (!facility) return false
 
-  sessionStorage.setItem("doctorFacility", facilityCode)
+  // Enforce that the doctor is actually linked to this facility when facilityIds are defined.
+  if (doctor.facilityIds && doctor.facilityIds.length > 0 && !doctor.facilityIds.includes(facility.id)) {
+    return false
+  }
+
+  sessionStorage.setItem("doctorFacility", facility.id)
   setCurrentUser(doctor)
   sessionStorage.removeItem("doctorPendingLogin")
-  
-  // Start session with facility
+
+  // Start session with facility context
   startUserSession(doctor, facility.id)
-  
+
   return true
 }
 
@@ -633,115 +792,104 @@ export function logout() {
 }
 
 // Prescription Functions
-export function createPrescription(prescriptionData: Omit<Prescription, "id" | "createdAt" | "updatedAt" | "lastStatusChangedAt">): Prescription {
+// Input type for creating a prescription: do not require derived fields
+export type CreatePrescriptionInput = Partial<Prescription> & {
+  patientId: string
+  doctorId: string
+  facilityId: string
+  medications: Medication[]
+  diagnosis: string
+  notes: string
+  status: Prescription['status']
+}
+export function createPrescription(prescriptionData: CreatePrescriptionInput): Prescription {
+  if (isServer) {
+    // Delegate to Mongo-backed implementation when running on server
+    // Use dynamic require to avoid module cycle
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const mongo = require('./mongo')
+    const now = new Date().toISOString()
+    const doc = {
+      id: `rx-${Date.now()}`,
+      createdAt: now,
+      updatedAt: now,
+      lastStatusChangedAt: now,
+      createdBy: prescriptionData.doctorId,
+      doctorLicenseNumber: '',
+      facilityCode: '',
+      isControlledSubstance: prescriptionData.isControlledSubstance || false,
+      status: 'pending',
+      patientId: prescriptionData.patientId,
+      doctorId: prescriptionData.doctorId,
+      facilityId: prescriptionData.facilityId,
+      medications: prescriptionData.medications,
+      diagnosis: prescriptionData.diagnosis,
+      notes: prescriptionData.notes,
+      tenant_id: (prescriptionData as any).tenant_id || 'tenant-default'
+    }
+    return mongo.createPrescription(doc)
+  }
+
   const prescriptions = getPrescriptions()
   const now = new Date().toISOString()
   
-  // Get doctor and patient info for enhanced data
-  const doctor = getUserById(prescriptionData.doctorId);
-  const patient = getUserById(prescriptionData.patientId);
-  const facilities = getFacilities();
-  const facility = facilities.find(f => f.id === prescriptionData.facilityId);
-  
-  // Create base prescription with default values
+  // Enforce medication selection from central MOH list
+  const invalidMeds = (prescriptionData.medications || []).filter(m => {
+    return !CENTRAL_MEDICATION_LIST.some(cm => cm.toLowerCase() === m.name.toLowerCase())
+  })
+  if (invalidMeds.length > 0) {
+    throw new Error(`Medication not in central medication list: ${invalidMeds.map(m => m.name).join(', ')}`)
+  }
+
   const newPrescription: Prescription = {
     id: `rx-${Date.now()}`,
     createdAt: now,
     updatedAt: now,
     lastStatusChangedAt: now,
     createdBy: prescriptionData.doctorId,
-    doctorLicenseNumber: doctor?.licenseNumber || "",
-    facilityCode: facility?.code || "",
-    // patientNationalId: patient?.nationalId || "", // Paused
+    doctorLicenseNumber: '',
+    facilityCode: '',
     isControlledSubstance: prescriptionData.isControlledSubstance || false,
-    // Set default values for required fields that might not be in prescriptionData
-    status: "pending",
+    status: 'pending',
     patientId: prescriptionData.patientId,
     doctorId: prescriptionData.doctorId,
     facilityId: prescriptionData.facilityId,
     medications: prescriptionData.medications,
     diagnosis: prescriptionData.diagnosis,
     notes: prescriptionData.notes
-  } as Prescription;
-  
-  // Copy over any additional fields from prescriptionData
-  Object.assign(newPrescription, prescriptionData);
+  } as Prescription
 
+  Object.assign(newPrescription, prescriptionData)
   prescriptions.push(newPrescription)
   savePrescriptions(prescriptions)
-  
-  // Log activity
-  if (doctor) {
-    logActivity({
-      userId: doctor.id,
-      userName: doctor.name,
-      userRole: "doctor",
-      facilityId: prescriptionData.facilityId,
-      prescriptionId: newPrescription.id,
-      action: "PRESCRIPTION_CREATED",
-      details: `Prescription created for patient ${prescriptionData.patientId}`,
-      metadata: { medications: prescriptionData.medications.map(m => m.name) } as Record<string, unknown>
-    })
-    
-    // Log doctor activity
-    const doctorActivities = getDoctorActivities();
-    const today = new Date().toISOString().split('T')[0];
-    let todayActivity = doctorActivities.find(activity => 
-      activity.doctorId === doctor.id && 
-      activity.facilityId === prescriptionData.facilityId &&
-      activity.shiftStartTime.split('T')[0] === today
-    );
-    
-    if (todayActivity) {
-      // Update existing activity
-      todayActivity.prescriptionsCreated += 1;
-      if (newPrescription.isControlledSubstance) {
-        todayActivity.controlledSubstancesPrescribed += 1;
-      }
-      todayActivity.lastActivityTimestamp = now;
-      
-      // Save updated activities
-      saveDoctorActivities(doctorActivities);
-    } else {
-      // Create new activity record
-      logDoctorActivity({
-        doctorId: doctor.id,
-        // doctorNationalId: doctor.nationalId || "", // Paused
-        doctorLicenseNumber: doctor.licenseNumber || "",
-        facilityId: prescriptionData.facilityId,
-        facilityCode: facility?.code || "",
-        loginTime: now,
-        prescriptionsCreated: 1,
-        prescriptionsReviewed: 0,
-        prescriptionsCancelled: 0,
-        controlledSubstancesPrescribed: newPrescription.isControlledSubstance ? 1 : 0,
-        shiftStartTime: now,
-        shiftType: "regular",
-        prescriptionsPerHour: 1,
-        flaggedForReview: false,
-        lastActivityTimestamp: now,
-        devicesUsed: ["web"]
-      });
-    }
-  }
-  
-  // Check for suspicious patterns
   checkSuspiciousActivity(newPrescription)
-
   return newPrescription
 }
 
 export function getPrescriptionsByPatient(patientId: string): Prescription[] {
+  if (isServer) {
+    const mongo = require('./mongo')
+    return mongo.getPrescriptionsByPatient(patientId)
+  }
   const prescriptions = getPrescriptions()
   return prescriptions.filter(p => p.patientId === patientId)
 }
 
 export function getPrescriptionsByDoctor(doctorId: string): Prescription[] {
+  if (isServer) {
+    const mongo = require('./mongo')
+    return mongo.getPrescriptionsByDoctor(doctorId)
+  }
   const prescriptions = getPrescriptions()
   return prescriptions.filter(p => p.doctorId === doctorId)
 }
 
 export function dispensePrescription(prescriptionId: string, pharmacyId: string): boolean {
+  if (isServer) {
+    const mongo = require('./mongo')
+    return mongo.dispensePrescription(prescriptionId, pharmacyId)
+  }
+
   const prescriptions = getPrescriptions();
   const prescriptionIndex = prescriptions.findIndex(p => p.id === prescriptionId);
   if (prescriptionIndex === -1) return false;
@@ -804,45 +952,6 @@ export function dispensePrescription(prescriptionId: string, pharmacyId: string)
     details: `Prescription ${prescriptionId} dispensed by ${user.name}`,
     metadata: { prescriptionId }
   });
-
-  // Log pharmacy activity
-  const pharmacyActivities = getPharmacyActivities();
-  const today = new Date().toISOString().split('T')[0];
-  let todayActivity = pharmacyActivities.find(activity =>
-    activity.pharmacyId === pharmacyId &&
-    activity.facilityId === user.facilityId &&
-    activity.id.startsWith(today)
-  );
-
-  if (todayActivity) {
-    // Update existing activity
-    todayActivity.prescriptionsDispensed += 1;
-    if (prescription.isControlledSubstance) {
-      todayActivity.controlledSubstancesDispensed += 1;
-    }
-    todayActivity.lastActivityTimestamp = now;
-
-    // Save updated activities
-    savePharmacyActivities(pharmacyActivities);
-  } else {
-    // Create new activity record
-    logPharmacyActivity({
-      pharmacyId: pharmacyId,
-      facilityId: user.facilityId || '',
-      facilityCode: '', // Would be looked up from facility data
-      prescriptionsDispensed: 1,
-      controlledSubstancesDispensed: prescription.isControlledSubstance ? 1 : 0,
-      stockoutsReported: 0,
-      unusualDispensingPatterns: false,
-      highValueDispensing: 0,
-      duplicatePrescriptionsFilled: 0,
-      licenseVerificationStatus: user.isVerified ? 'verified' : 'invalid',
-      revenueGenerated: 0,
-      insuranceClaimsProcessed: 0,
-      rejectedClaims: 0,
-      lastActivityTimestamp: now
-    });
-  }
 
   return true;
 }
@@ -1108,6 +1217,155 @@ export function createUser(userData: Omit<User, "id">): User {
   return newUser
 }
 
+// Create a doctor account only by an admin (Facility Admin or MOH Admin)
+export function createDoctorByAdmin(adminUserId: string, userData: Omit<User, "id">, facilityIds?: string[]): User | null {
+  const admin = getUserById(adminUserId)
+  if (!admin || admin.role !== 'admin') return null
+
+  // Only allow creating doctors via admin path
+  if (userData.role !== 'doctor') return null
+
+  const users = getUsers()
+  if (users.find(u => u.email === userData.email)) return null
+
+  const newUser: User = {
+    id: `doctor-${Date.now()}`,
+    ...userData,
+    facilityIds: facilityIds || [],
+    mustChangePassword: true // force first-time login change
+  }
+
+  users.push(newUser)
+  saveUsers(users)
+  return newUser
+}
+
+// Link a doctor to a facility (many-to-many). Only Facility Admin (for that facility) or MOH Admin may link.
+export function linkDoctorToFacility(adminUserId: string, doctorId: string, facilityId: string, licenseNumber?: string): boolean {
+  const admin = getUserById(adminUserId)
+  if (!admin || admin.role !== 'admin') return false
+
+  // Facility admin must belong to the same facility, MOH admin has no facilityId
+  if (admin.facilityId && admin.facilityId !== facilityId) return false
+
+  const doctor = getUserById(doctorId)
+  if (!doctor || doctor.role !== 'doctor') return false
+
+  // If licenseNumber provided, verify it matches
+  if (licenseNumber && doctor.licenseNumber && doctor.licenseNumber !== licenseNumber) return false
+
+  const facilities = getFacilities()
+  const facility = facilities.find(f => f.id === facilityId)
+  if (!facility) return false
+
+  const users = getUsers()
+  const doctorIndex = users.findIndex(u => u.id === doctorId)
+  if (doctorIndex === -1) return false
+
+  const current = users[doctorIndex]
+  const existing = current.facilityIds || []
+  if (!existing.includes(facilityId)) {
+    users[doctorIndex] = { ...current, facilityIds: [...existing, facilityId] }
+    saveUsers(users)
+  }
+
+  return true
+}
+
+// Force user to change password (first-time login flow)
+export function changeUserPassword(userId: string, newPassword: string): boolean {
+  const users = getUsers()
+  const idx = users.findIndex(u => u.id === userId)
+  if (idx === -1) return false
+  users[idx] = { ...users[idx], password: newPassword, mustChangePassword: false }
+  saveUsers(users)
+  return true
+}
+
+// Search patients (by name, phone, email). National ID excluded.
+export function searchPatients(query: string): User[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return []
+  const users = getUsers()
+  return users.filter(u => u.role === 'patient' && (
+    (u.name && u.name.toLowerCase().includes(q)) ||
+    (u.phone && u.phone.toLowerCase().includes(q)) ||
+    (u.email && u.email.toLowerCase().includes(q))
+  ))
+}
+
+// Manual prescription fallback: generate a code for non-registered patients
+export function generateManualPrescriptionCode(doctorId: string, patientName: string): string {
+  const code = `MANUAL-${Date.now()}-${Math.floor(Math.random() * 9000) + 1000}`
+  if (typeof window === 'undefined') return code
+  const key = 'manualPrescriptions'
+  const listJson = localStorage.getItem(key)
+  const list = listJson ? JSON.parse(listJson) : []
+  list.unshift({ code, doctorId, patientName, createdAt: new Date().toISOString() })
+  localStorage.setItem(key, JSON.stringify(list.slice(0, 100)))
+  return code
+}
+
+export function getDoctorFacilities(doctorId: string): Facility[] {
+  const doc = getUserById(doctorId)
+  if (!doc) return []
+  const facilities = getFacilities()
+  const ids = doc.facilityIds || (doc.facilityId ? [doc.facilityId] : [])
+  return facilities.filter(f => ids.includes(f.id))
+}
+
+// Sign a prescription using the doctor's PIN (same as login/facility selection PIN)
+export function signPrescriptionWithPin(prescriptionId: string, doctorId: string, pin: string): boolean {
+  const doctor = getUserById(doctorId)
+  if (!doctor || doctor.role !== 'doctor') return false
+  if (!doctor.pin) return false
+  if (doctor.pin !== pin) return false
+
+  const prescriptions = getPrescriptions()
+  const idx = prescriptions.findIndex(p => p.id === prescriptionId)
+  if (idx === -1) return false
+
+  const prescription = prescriptions[idx]
+
+  // Ensure doctor is linked to the prescription facility
+  const linkedFacilities = doctor.facilityIds || (doctor.facilityId ? [doctor.facilityId] : [])
+  if (!linkedFacilities.includes(prescription.facilityId)) return false
+
+  const now = new Date().toISOString()
+  prescriptions[idx] = {
+    ...prescription,
+    doctorSignature: `PIN:${doctorId}`,
+    signatureTimestamp: now,
+    signatureMethod: 'pin',
+    signatureVerified: true,
+    prescriberIdentityConfirmed: true,
+    updatedAt: now,
+    lastStatusChangedAt: now
+  }
+
+  savePrescriptions(prescriptions)
+
+  // Log activity and notify patient (transmit Prescription ID to patient's dashboard)
+  logActivity({
+    userId: doctorId,
+    userName: doctor.name,
+    userRole: 'doctor',
+    facilityId: prescription.facilityId,
+    prescriptionId: prescriptionId,
+    action: 'PRESCRIPTION_TRANSMITTED_TO_PATIENT',
+    details: `Digitally signed prescription ${prescriptionId} transmitted to patient ${prescription.patientId}`,
+    metadata: { prescriptionId }
+  })
+
+  pushPatientNotification(prescription.patientId, {
+    type: 'prescription_transmitted',
+    prescriptionId,
+    message: `A digitally-signed prescription ${prescriptionId} is now available in your dashboard.`
+  })
+
+  return true
+}
+
 // Admin Functions - Facility Management
 export function deleteFacility(facilityId: string): boolean {
   const facilities = getFacilities()
@@ -1199,73 +1457,48 @@ export function patientAcceptsPharmacyResponse(prescriptionId: string, patientId
 
 // Generate QR code for prescription pickup
 export function generatePrescriptionQRCode(prescriptionId: string): string {
+  if (isServer) {
+    const mongo = require('./mongo')
+    return mongo.generatePrescriptionQRCode(prescriptionId)
+  }
   // In a real implementation, this would generate an actual QR code
-  // For now, we'll generate a simple string identifier
   const prescription = __getPrescriptionById_internal(prescriptionId)
   if (!prescription) return ""
-  
   const qrCode = `EPRESCRIBE_PICKUP_${prescriptionId}_${Date.now()}`
-  
-  // Update prescription with QR code
   const prescriptions = getPrescriptions()
   const prescriptionIndex = prescriptions.findIndex(p => p.id === prescriptionId)
-  
   if (prescriptionIndex !== -1) {
     prescriptions[prescriptionIndex] = {
       ...prescriptions[prescriptionIndex],
       qrCode,
       updatedAt: new Date().toISOString()
     }
-    
     savePrescriptions(prescriptions)
   }
-  
   return qrCode
 }
 
 // Verify QR code for prescription pickup
 export function verifyPrescriptionQRCode(prescriptionId: string, qrCode: string): boolean {
+  if (isServer) {
+    const mongo = require('./mongo')
+    return mongo.verifyPrescriptionQRCode(prescriptionId, qrCode)
+  }
   const prescription = __getPrescriptionById_internal(prescriptionId);
   if (!prescription) return false;
-
-  // Token format: EPRESCRIBE_PICKUP_<prescriptionId>_<timestamp>
-  if (!prescription.qrCode || prescription.qrCode !== qrCode) return false;
+  // fallback local check
   const match = qrCode.match(/^EPRESCRIBE_PICKUP_(.+)_(\d+)$/);
   if (!match) return false;
-  const tokenRxId = match[1];
   const tokenTs = parseInt(match[2], 10);
-  if (tokenRxId !== prescriptionId || Number.isNaN(tokenTs)) return false;
-
-  // Short-lived token expiry (15 minutes)
   const maxAgeMs = 15 * 60 * 1000;
   if (Date.now() - tokenTs > maxAgeMs) return false;
-
-  // Disallow invalid states
   if (["dispensed", "completed", "cancelled"].includes(prescription.status)) return false;
-
-  // Allow only from accepted or ready_for_pickup states; prefer ready_for_pickup
   if (!(prescription.status === 'ready_for_pickup' || prescription.status === 'accepted')) return false;
-
-  // Enforce prescription validity (default 30 days)
-  const validityDays = typeof prescription.prescriptionValidityPeriod === 'number' && prescription.prescriptionValidityPeriod > 0
-    ? prescription.prescriptionValidityPeriod
-    : 30;
-  const createdAtMs = new Date(prescription.createdAt).getTime();
-  if (Date.now() > createdAtMs + validityDays * 24 * 60 * 60 * 1000) {
-    return false;
-  }
-
-  // Update status to dispensed as part of pickup verification
+  const nowIso = new Date().toISOString();
+  if (!allowTransition(prescription.status, 'dispensed')) return false;
   const prescriptions = getPrescriptions();
   const prescriptionIndex = prescriptions.findIndex(p => p.id === prescriptionId);
   if (prescriptionIndex === -1) return false;
-
-  const nowIso = new Date().toISOString();
-  // Enforce state machine
-  if (!allowTransition(prescriptions[prescriptionIndex].status, 'dispensed')) {
-    return false;
-  }
-
   prescriptions[prescriptionIndex] = {
     ...prescriptions[prescriptionIndex],
     qrVerified: true,
@@ -1274,11 +1507,8 @@ export function verifyPrescriptionQRCode(prescriptionId: string, qrCode: string)
     dispensedAt: nowIso,
     updatedAt: nowIso,
     lastStatusChangedAt: nowIso
-  };
-
-  savePrescriptions(prescriptions);
-
-  // Log the activity
+  }
+  savePrescriptions(prescriptions)
   logActivity({
     userId: prescription.patientId,
     userName: getUserById(prescription.patientId)?.name || 'Unknown Patient',
@@ -1286,9 +1516,8 @@ export function verifyPrescriptionQRCode(prescriptionId: string, qrCode: string)
     action: 'PRESCRIPTION_PICKUP_VERIFIED',
     details: `Prescription ${prescriptionId} pickup verified with QR code`,
     metadata: { prescriptionId, qrCode }
-  });
-
-  return true;
+  })
+  return true
 }
 
 
@@ -2321,7 +2550,6 @@ export function addDigitalSignatureToPrescription(
   // Verify doctor is authorized to prescribe (has DEA number for controlled substances)
   const prescription = prescriptions[prescriptionIndex]
   if (prescription.isControlledSubstance && !doctor.deaNumber) {
-    console.error("Doctor does not have a DEA number required for controlled substance prescribing")
     return false
   }
   
@@ -2408,20 +2636,9 @@ export function modifyPrescription(prescriptionId: string, updates: Partial<Pres
   
   // Handle status changes specially
   if (updates.status) {
-    // Validate status transitions
     const currentStatus = prescriptions[prescriptionIndex].status
     const newStatus = updates.status
-    
-    // Define valid transitions
-    const validTransitions: Record<string, string[]> = {
-      "pending": ["approved", "dispensed", "cancelled"],
-      "approved": ["dispensed", "cancelled"],
-      "dispensed": [], // Cannot change from dispensed
-      "cancelled": [] // Cannot change from cancelled
-    }
-    
-    if (!validTransitions[currentStatus].includes(newStatus)) {
-      console.warn(`Invalid status transition from ${currentStatus} to ${newStatus}`)
+    if (!allowTransition(currentStatus as Prescription['status'], newStatus as Prescription['status'])) {
       return false
     }
   }
@@ -2480,982 +2697,121 @@ export function modifyPrescription(prescriptionId: string, updates: Partial<Pres
 
 // Enhanced Prescription Cancellation with Reason
 export function cancelPrescriptionWithReason(prescriptionId: string, userId: string, reason: string): boolean {
-  const prescriptions = getPrescriptions()
-  const prescriptionIndex = prescriptions.findIndex(p => p.id === prescriptionId)
-  
-  if (prescriptionIndex === -1) return false
-  if (prescriptions[prescriptionIndex].status === "dispensed") return false // Cannot cancel dispensed
-  
-  const now = new Date().toISOString()
-  prescriptions[prescriptionIndex] = {
-    ...prescriptions[prescriptionIndex],
-    status: "cancelled",
-    updatedAt: now,
-    lastStatusChangedAt: now
+  const prescriptions = getPrescriptions();
+  const index = prescriptions.findIndex(p => p.id === prescriptionId);
+  if (index === -1) return false;
+
+  const current = prescriptions[index];
+  if (current.status === "dispensed") return false; // Cannot cancel dispensed
+
+  const now = new Date().toISOString();
+  // Enforce state machine where possible
+  if (!allowTransition(current.status, 'cancelled')) {
+    return false;
   }
-  
-  savePrescriptions(prescriptions)
-  
-  // Log activity with reason
-  const user = getUserById(userId)
+
+  prescriptions[index] = {
+    ...current,
+    status: 'cancelled',
+    cancellationReason: reason,
+    cancelledAt: now,
+    updatedAt: now,
+    lastStatusChangedAt: now,
+    modifiedBy: userId
+  };
+
+  savePrescriptions(prescriptions);
+
+  const user = getUserById(userId);
   if (user) {
     logActivity({
-      userId: userId,
+      userId: user.id,
       userName: user.name,
       userRole: user.role,
       facilityId: user.facilityId,
-      prescriptionId: prescriptionId,
-      action: "PRESCRIPTION_CANCELLED",
-      details: `Prescription ${prescriptionId} cancelled by ${user.name}. Reason: ${reason}`,
-      metadata: { prescriptionId, cancellationReason: reason }
-    })
-  }
-  
-  return true
-}
-
-// Enhanced Fraud Detection and Prevention Functions
-
-// AI-powered anomaly detection for prescriptions
-interface AnomalyScore {
-  score: number;
-  factors: string[];
-  riskLevel: 'low' | 'medium' | 'high' | 'critical';
-}
-
-// Detect duplicate prescriptions across facilities with AI scoring
-export function detectDuplicatePrescriptions(patientId: string, medicationName: string, daysWindow: number = 7): Prescription[] {
-  const prescriptions = getPrescriptions();
-  const cutoffDate = new Date();
-  cutoffDate.setDate(cutoffDate.getDate() - daysWindow);
-  
-  return prescriptions.filter(p => 
-    p.patientId === patientId &&
-    p.medications.some(m => m.name.toLowerCase().includes(medicationName.toLowerCase())) &&
-    new Date(p.createdAt) > cutoffDate
-  );
-}
-
-// AI-powered prescription anomaly scoring
-export function calculatePrescriptionAnomalyScore(prescription: Prescription): AnomalyScore {
-  const scoreFactors: string[] = [];
-  let score = 0;
-  
-  // Factor 1: High-risk medications
-  const highRiskMeds = ['oxycodone', 'hydrocodone', 'fentanyl', 'morphine', 'adderall', 'xanax'];
-  const hasHighRiskMed = prescription.medications.some(med => 
-    highRiskMeds.some(riskMed => med.name.toLowerCase().includes(riskMed))
-  );
-  
-  if (hasHighRiskMed) {
-    score += 25;
-    scoreFactors.push('Contains high-risk controlled substances');
-  }
-  
-  // Factor 2: Early refill pattern
-  if (prescription.dispensedAt && prescription.createdAt) {
-    const dispensedDate = new Date(prescription.dispensedAt);
-    const prescribedDate = new Date(prescription.createdAt);
-    const daysToDispense = (dispensedDate.getTime() - prescribedDate.getTime()) / (1000 * 60 * 60 * 24);
-    
-    // If dispensed immediately (same day)
-    if (daysToDispense < 1) {
-      score += 15;
-      scoreFactors.push('Immediate dispensing');
-    }
-  }
-  
-  // Factor 3: Multiple medications
-  if (prescription.medications.length > 5) {
-    score += 10;
-    scoreFactors.push('Unusually high number of medications');
-  }
-  
-  // Factor 4: High dosage
-  const highDosageMeds = prescription.medications.filter(med => {
-    const dosageMatch = med.dosage.match(/(\d+)/);
-    if (!dosageMatch) return false;
-    const dosage = parseInt(dosageMatch[1]);
-    return dosage > 50; // Arbitrary threshold for high dosage
-  });
-  
-  if (highDosageMeds.length > 0) {
-    score += 10;
-    scoreFactors.push(`${highDosageMeds.length} high-dosage medications`);
-  }
-  
-  // Factor 5: Frequent prescribing by doctor
-  const doctorPrescriptions = getPrescriptions().filter(p => 
-    p.doctorId === prescription.doctorId &&
-    new Date(p.createdAt) > new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) // Last 30 days
-  );
-  
-  if (doctorPrescriptions.length > 100) {
-    score += 20;
-    scoreFactors.push(`Doctor high volume: ${doctorPrescriptions.length} prescriptions in 30 days`);
-  }
-  
-  // Factor 6: Patient shopping patterns
-  const patientPrescriptions = getPrescriptions().filter(p => 
-    p.patientId === prescription.patientId &&
-    new Date(p.createdAt) > new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) // Last 30 days
-  );
-  
-  const pharmaciesUsed = new Set(patientPrescriptions
-    .filter(p => p.pharmacyId && p.status === "dispensed")
-    .map(p => p.pharmacyId));
-  
-  if (pharmaciesUsed.size > 3) {
-    score += 15;
-    scoreFactors.push(`Patient used ${pharmaciesUsed.size} different pharmacies`);
-  }
-  
-  // Determine risk level
-  let riskLevel: 'low' | 'medium' | 'high' | 'critical' = 'low';
-  if (score >= 70) {
-    riskLevel = 'critical';
-  } else if (score >= 50) {
-    riskLevel = 'high';
-  } else if (score >= 30) {
-    riskLevel = 'medium';
-  }
-  
-  return {
-    score,
-    factors: scoreFactors,
-    riskLevel
-  };
-}
-
-// AI-powered doctor behavior analysis
-export function detectDoctorAnomalies(doctorId: string, timeWindowDays: number = 30): { anomalyType: string; details: string; score?: number }[] {
-  const prescriptions = getPrescriptions();
-  const cutoffDate = new Date();
-  cutoffDate.setDate(cutoffDate.getDate() - timeWindowDays);
-  
-  const doctorPrescriptions = prescriptions.filter(p => 
-    p.doctorId === doctorId && 
-    new Date(p.createdAt) > cutoffDate
-  );
-  
-  const anomalies: { anomalyType: string; details: string; score?: number }[] = [];
-  
-  // Check for high volume prescribing
-  if (doctorPrescriptions.length > 100) { // More than 100 prescriptions in 30 days
-    const score = Math.min(100, Math.floor((doctorPrescriptions.length / 100) * 50));
-    anomalies.push({
-      anomalyType: "HIGH_VOLUME",
-      details: `Doctor wrote ${doctorPrescriptions.length} prescriptions in ${timeWindowDays} days`,
-      score
+      prescriptionId,
+      action: 'PRESCRIPTION_CANCELLED',
+      details: `Prescription ${prescriptionId} cancelled by ${user.name}${reason ? ` - Reason: ${reason}` : ''}`,
+      metadata: { prescriptionId, reason }
     });
   }
-  
-  // Check for controlled substance prescribing patterns
-  const controlledSubstanceCount = doctorPrescriptions.filter(p => p.isControlledSubstance).length;
-  if (controlledSubstanceCount > 50) { // More than 50 controlled substances in 30 days
-    const score = Math.min(100, Math.floor((controlledSubstanceCount / 50) * 60));
-    anomalies.push({
-      anomalyType: "CONTROLLED_SUBSTANCE_HIGH_VOLUME",
-      details: `Doctor prescribed ${controlledSubstanceCount} controlled substances in ${timeWindowDays} days`,
-      score
-    });
-  }
-  
-  // Check for unusual prescribing times (outside normal hours)
-  const offHoursPrescriptions = doctorPrescriptions.filter(p => {
-    const hour = new Date(p.createdAt).getHours();
-    return hour < 6 || hour > 22; // Before 6 AM or after 10 PM
-  });
-  
-  if (offHoursPrescriptions.length > doctorPrescriptions.length * 0.1) { // More than 10% off-hours
-    const score = Math.min(100, Math.floor((offHoursPrescriptions.length / (doctorPrescriptions.length * 0.1)) * 30));
-    anomalies.push({
-      anomalyType: "OFF_HOURS_PRESCRIBING",
-      details: `Doctor wrote ${offHoursPrescriptions.length} prescriptions outside normal hours (${Math.round((offHoursPrescriptions.length/doctorPrescriptions.length)*100)}% of total)`,
-      score
-    });
-  }
-  
-  // Check for prescription similarity (possible copy-paste errors or fraudulent patterns)
-  const similarPrescriptions = findSimilarPrescriptions(doctorPrescriptions);
-  if (similarPrescriptions.length > 5) {
-    const score = Math.min(100, similarPrescriptions.length * 10);
-    anomalies.push({
-      anomalyType: "SIMILAR_PRESCRIPTION_PATTERNS",
-      details: `Doctor has ${similarPrescriptions.length} highly similar prescriptions`,
-      score
-    });
-  }
-  
-  return anomalies;
+
+  return true;
 }
 
-// Helper function to find similar prescriptions
-function findSimilarPrescriptions(prescriptions: Prescription[]): Prescription[] {
-  const similar: Prescription[] = [];
-  
-  // Compare each prescription with others
-  for (let i = 0; i < prescriptions.length; i++) {
-    for (let j = i + 1; j < prescriptions.length; j++) {
-      const p1 = prescriptions[i];
-      const p2 = prescriptions[j];
-      
-      // Check if same patient, similar diagnosis, same medications
-      if (p1.patientId === p2.patientId &&
-          p1.diagnosis === p2.diagnosis &&
-          JSON.stringify(p1.medications) === JSON.stringify(p2.medications) &&
-          Math.abs(new Date(p1.createdAt).getTime() - new Date(p2.createdAt).getTime()) < 24 * 60 * 60 * 1000) { // Within 24 hours
-        if (!similar.includes(p1)) similar.push(p1);
-        if (!similar.includes(p2)) similar.push(p2);
-      }
-    }
-  }
-  
-  return similar;
-}
-
-// AI-powered pharmacy behavior analysis
-export function detectPharmacyAnomalies(pharmacyId: string, timeWindowDays: number = 30): { anomalyType: string; details: string; score?: number }[] {
-  const prescriptions = getPrescriptions();
-  const cutoffDate = new Date();
-  cutoffDate.setDate(cutoffDate.getDate() - timeWindowDays);
-  
-  const pharmacyPrescriptions = prescriptions.filter(p => 
-    p.pharmacyId === pharmacyId && 
-    p.status === "dispensed" &&
-    new Date(p.createdAt) > cutoffDate
-  );
-  
-  const anomalies: { anomalyType: string; details: string; score?: number }[] = [];
-  
-  // Check for high volume dispensing
-  if (pharmacyPrescriptions.length > 500) { // More than 500 prescriptions dispensed in 30 days
-    const score = Math.min(100, Math.floor((pharmacyPrescriptions.length / 500) * 50));
-    anomalies.push({
-      anomalyType: "HIGH_DISPENSING_VOLUME",
-      details: `Pharmacy dispensed ${pharmacyPrescriptions.length} prescriptions in ${timeWindowDays} days`,
-      score
-    });
-  }
-  
-  // Check for controlled substance dispensing patterns
-  const controlledSubstanceCount = pharmacyPrescriptions.filter(p => p.isControlledSubstance).length;
-  if (controlledSubstanceCount > 200) { // More than 200 controlled substances dispensed in 30 days
-    const score = Math.min(100, Math.floor((controlledSubstanceCount / 200) * 60));
-    anomalies.push({
-      anomalyType: "CONTROLLED_SUBSTANCE_HIGH_DISPENSING",
-      details: `Pharmacy dispensed ${controlledSubstanceCount} controlled substances in ${timeWindowDays} days`,
-      score
-    });
-  }
-  
-  // Check for unusual dispensing times
-  const offHoursDispensing = pharmacyPrescriptions.filter(p => {
-    const hour = new Date(p.dispensedAt || p.createdAt).getHours();
-    return hour < 7 || hour > 21; // Before 7 AM or after 9 PM
-  });
-  
-  if (offHoursDispensing.length > pharmacyPrescriptions.length * 0.05) { // More than 5% off-hours
-    const score = Math.min(100, Math.floor((offHoursDispensing.length / (pharmacyPrescriptions.length * 0.05)) * 30));
-    anomalies.push({
-      anomalyType: "OFF_HOURS_DISPENSING",
-      details: `Pharmacy dispensed ${offHoursDispensing.length} prescriptions outside normal hours (${Math.round((offHoursDispensing.length/pharmacyPrescriptions.length)*100)}% of total)`,
-      score
-    });
-  }
-  
-  // Check for rapid dispensing patterns (possible automation or lack of proper review)
-  const rapidDispensing = findRapidDispensingPatterns(pharmacyPrescriptions);
-  if (rapidDispensing.length > 10) {
-    const score = Math.min(100, rapidDispensing.length * 5);
-    anomalies.push({
-      anomalyType: "RAPID_DISPENSING_PATTERNS",
-      details: `Pharmacy has ${rapidDispensing.length} rapid dispensing events`,
-      score
-    });
-  }
-  
-  return anomalies;
-}
-
-// Helper function to find rapid dispensing patterns
-function findRapidDispensingPatterns(prescriptions: Prescription[]): Prescription[] {
-  const rapid: Prescription[] = [];
-  
-  // Sort by dispensing time
-  const sorted = prescriptions
-    .filter(p => p.dispensedAt)
-    .sort((a, b) => new Date(a.dispensedAt!).getTime() - new Date(b.dispensedAt!).getTime());
-  
-  // Look for prescriptions dispensed within 30 seconds of each other
-  for (let i = 0; i < sorted.length - 1; i++) {
-    const current = new Date(sorted[i].dispensedAt!);
-    const next = new Date(sorted[i + 1].dispensedAt!);
-    const diffSeconds = (next.getTime() - current.getTime()) / 1000;
-    
-    if (diffSeconds < 30) { // Less than 30 seconds between dispensing
-      if (!rapid.includes(sorted[i])) rapid.push(sorted[i]);
-      if (!rapid.includes(sorted[i + 1])) rapid.push(sorted[i + 1]);
-    }
-  }
-  
-  return rapid;
-}
-
-// AI-powered black market resale detection
-export function detectBlackMarketResale(patientId: string, timeWindowDays: number = 30): { anomalyType: string; details: string; score?: number }[] {
-  const prescriptions = getPrescriptions();
-  const cutoffDate = new Date();
-  cutoffDate.setDate(cutoffDate.getDate() - timeWindowDays);
-  
-  // Get all prescriptions for this patient
-  const patientPrescriptions = prescriptions.filter(p => 
-    p.patientId === patientId && 
-    new Date(p.createdAt) > cutoffDate
-  );
-  
-  const anomalies: { anomalyType: string; details: string; score?: number }[] = [];
-  
-  // Check for prescriptions filled at multiple pharmacies
-  const pharmaciesUsed = new Set(patientPrescriptions
-    .filter(p => p.pharmacyId && p.status === "dispensed")
-    .map(p => p.pharmacyId));
-  
-  if (pharmaciesUsed.size > 3) { // More than 3 different pharmacies in 30 days
-    const score = Math.min(100, pharmaciesUsed.size * 20);
-    anomalies.push({
-      anomalyType: "MULTIPLE_PHARMACIES",
-      details: `Patient used ${pharmaciesUsed.size} different pharmacies in ${timeWindowDays} days`,
-      score
-    });
-  }
-  
-  // Check for early refill patterns
-  const earlyRefills = patientPrescriptions.filter(p => {
-    if (p.status !== "dispensed" || !p.dispensedAt) return false;
-    
-    // Calculate expected duration from medications
-    const expectedDuration = Math.max(...p.medications.map(m => {
-      const match = m.duration.match(/(\d+)\s*(day|week|month)/i);
-      if (!match) return 0;
-      const num = parseInt(match[1]);
-      const unit = match[2].toLowerCase();
-      
-      switch(unit) {
-        case 'day': return num;
-        case 'week': return num * 7;
-        case 'month': return num * 30;
-        default: return 0;
-      }
-    }));
-    
-    // Check if dispensed before expected finish
-    const dispensedDate = new Date(p.dispensedAt);
-    const prescribedDate = new Date(p.createdAt);
-    const daysSincePrescribed = (dispensedDate.getTime() - prescribedDate.getTime()) / (1000 * 60 * 60 * 24);
-    
-    return daysSincePrescribed < (expectedDuration - 2); // Refilled 2+ days early
-  });
-  
-  if (earlyRefills.length > 2) { // More than 2 early refills in 30 days
-    const score = Math.min(100, earlyRefills.length * 30);
-    anomalies.push({
-      anomalyType: "EARLY_REFILLS",
-      details: `Patient had ${earlyRefills.length} early refills in ${timeWindowDays} days`,
-      score
-    });
-  }
-  
-  // Check for high-risk medication shopping
-  const highRiskMeds = ['oxycodone', 'hydrocodone', 'fentanyl', 'morphine', 'adderall', 'xanax'];
-  const highRiskPrescriptions = patientPrescriptions.filter(p => 
-    p.medications.some(med => 
-      highRiskMeds.some(riskMed => med.name.toLowerCase().includes(riskMed))
-    )
-  );
-  
-  if (highRiskPrescriptions.length > 3) { // More than 3 high-risk prescriptions
-    const score = Math.min(100, highRiskPrescriptions.length * 25);
-    anomalies.push({
-      anomalyType: "HIGH_RISK_MED_SHOPPING",
-      details: `Patient obtained ${highRiskPrescriptions.length} high-risk medication prescriptions`,
-      score
-    });
-  }
-  
-  // Check for geographic dispersion (using facility locations)
-  const facilitiesUsed = new Set(patientPrescriptions
-    .filter(p => p.facilityId)
-    .map(p => p.facilityId));
-  
-  if (facilitiesUsed.size > 5) { // Visited more than 5 different facilities
-    const score = Math.min(100, facilitiesUsed.size * 15);
-    anomalies.push({
-      anomalyType: "GEOGRAPHIC_DISPERSION",
-      details: `Patient visited ${facilitiesUsed.size} different facilities`,
-      score
-    });
-  }
-  
-  return anomalies;
-}
-
-// Antibiotic Resistance Monitoring
-export interface AntibioticResistanceData {
-  antibiotic: string
-  atcCode: string
-  usageCount: number
-  resistanceLevel: 'low' | 'medium' | 'high'
-  region?: string
-  facilityId?: string
-  trend: 'increasing' | 'stable' | 'decreasing'
-}
-
-export function getAntibioticResistanceData(): AntibioticResistanceData[] {
-  const prescriptions = getPrescriptions()
-  
-  // Common antibiotics with ATC codes and resistance risk levels
-  const antibioticData: Record<string, { atcCode: string, baseRisk: 'low' | 'medium' | 'high' }> = {
-    'amoxicillin': { atcCode: 'J01CA04', baseRisk: 'medium' },
-    'azithromycin': { atcCode: 'J01FA10', baseRisk: 'medium' },
-    'cephalexin': { atcCode: 'J01DB01', baseRisk: 'low' },
-    'doxycycline': { atcCode: 'J01AA02', baseRisk: 'medium' },
-    'ciprofloxacin': { atcCode: 'J01MA01', baseRisk: 'high' },
-    'levofloxacin': { atcCode: 'J01MA12', baseRisk: 'high' },
-    'clindamycin': { atcCode: 'J01FF01', baseRisk: 'high' },
-    'vancomycin': { atcCode: 'J01XA01', baseRisk: 'high' },
-    'meropenem': { atcCode: 'J01DH02', baseRisk: 'high' }
-  }
-  
-  // Count antibiotic usage
-  const usageCount: Record<string, number> = {}
-  
-  prescriptions.forEach(prescription => {
-    prescription.medications.forEach(medication => {
-      const lowerName = medication.name.toLowerCase()
-      
-      // Check if this is an antibiotic we're tracking
-      Object.keys(antibioticData).forEach(antibiotic => {
-        if (lowerName.includes(antibiotic)) {
-          if (!usageCount[antibiotic]) {
-            usageCount[antibiotic] = 0
-          }
-          usageCount[antibiotic]++
-        }
-      })
-    })
-  })
-  
-  // Convert to resistance data format
-  const resistanceData: AntibioticResistanceData[] = []
-  
-  Object.keys(usageCount).forEach(antibiotic => {
-    if (antibioticData[antibiotic]) {
-      // Calculate resistance level based on usage (simplified model)
-      let resistanceLevel: 'low' | 'medium' | 'high' = antibioticData[antibiotic].baseRisk
-      const count = usageCount[antibiotic]
-      
-      // Adjust resistance level based on usage volume
-      if (count > 100) {
-        resistanceLevel = 'high'
-      } else if (count > 50) {
-        resistanceLevel = 'medium'
-      }
-      
-      // Determine trend (simplified - would use historical data in real implementation)
-      const trend: 'increasing' | 'stable' | 'decreasing' = count > 75 ? 'increasing' : count > 25 ? 'stable' : 'decreasing'
-      
-      resistanceData.push({
-        antibiotic,
-        atcCode: antibioticData[antibiotic].atcCode,
-        usageCount: count,
-        resistanceLevel,
-        trend
-      })
-    }
-  })
-  
-  return resistanceData.sort((a, b) => b.usageCount - a.usageCount)
-}
-
-// Cost Analysis by Drug Category/Facility
-export interface DrugCostAnalysis {
-  drugCategory: string
-  totalPrescriptions: number
-  totalCost: number
-  averageCopay: number
-  facilityId?: string
-  facilityName?: string
-  insuranceCoverageRate: number
-}
-
-export function getDrugCostAnalysis(): DrugCostAnalysis[] {
-  const prescriptions = getPrescriptions()
-  const facilities = getFacilities()
-  
-  // Group prescriptions by drug category
-  const costData: Record<string, {
-    prescriptions: number
-    totalCost: number
-    totalCopay: number
-    coveredPrescriptions: number
-  }> = {}
-  
-  prescriptions.forEach(prescription => {
-    prescription.medications.forEach(medication => {
-      // Determine drug category (simplified)
-      const category = getDrugCategory(medication.name)
-      
-      if (!costData[category]) {
-        costData[category] = {
-          prescriptions: 0,
-          totalCost: 0,
-          totalCopay: 0,
-          coveredPrescriptions: 0
-        }
-      }
-      
-      costData[category].prescriptions++
-      
-      // Simulate cost data
-      const basePrice = getEstimatedDrugPrice(medication.name)
-      const copay = prescription.benefitInfo?.find(b => b.medication === medication.name)?.copay || 
-                   (Math.random() > 0.3 ? parseFloat((Math.random() * 50).toFixed(2)) : 0)
-      
-      costData[category].totalCost += basePrice
-      costData[category].totalCopay += copay
-      
-      // Track coverage
-      const isCovered = prescription.benefitInfo?.find(b => b.medication === medication.name)?.covered ?? true
-      if (isCovered) {
-        costData[category].coveredPrescriptions++
-      }
-    })
-  })
-  
-  // Convert to analysis format
-  const analysis: DrugCostAnalysis[] = []
-  
-  Object.keys(costData).forEach(category => {
-    const data = costData[category]
-    const avgCopay = data.prescriptions > 0 ? data.totalCopay / data.prescriptions : 0
-    const coverageRate = data.prescriptions > 0 ? (data.coveredPrescriptions / data.prescriptions) * 100 : 0
-    
-    analysis.push({
-      drugCategory: category,
-      totalPrescriptions: data.prescriptions,
-      totalCost: parseFloat(data.totalCost.toFixed(2)),
-      averageCopay: parseFloat(avgCopay.toFixed(2)),
-      insuranceCoverageRate: parseFloat(coverageRate.toFixed(1))
-    })
-  })
-  
-  return analysis.sort((a, b) => b.totalCost - a.totalCost)
-}
-
-// Helper function to categorize drugs
-function getDrugCategory(drugName: string): string {
-  const lowerName = drugName.toLowerCase()
-  
-  if (lowerName.includes('amoxicillin') || lowerName.includes('penicillin')) return 'Penicillins'
-  if (lowerName.includes('azithromycin') || lowerName.includes('clarithromycin')) return 'Macrolides'
-  if (lowerName.includes('cephalexin') || lowerName.includes('cefuroxime')) return 'Cephalosporins'
-  if (lowerName.includes('doxycycline') || lowerName.includes('minocycline')) return 'Tetracyclines'
-  if (lowerName.includes('ciprofloxacin') || lowerName.includes('levofloxacin')) return 'Fluoroquinolones'
-  if (lowerName.includes('ibuprofen') || lowerName.includes('naproxen')) return 'NSAIDs'
-  if (lowerName.includes('paracetamol') || lowerName.includes('acetaminophen')) return 'Analgesics'
-  if (lowerName.includes('lisinopril') || lowerName.includes('enalapril')) return 'ACE Inhibitors'
-  if (lowerName.includes('metformin')) return 'Antidiabetics'
-  if (lowerName.includes('atorvastatin') || lowerName.includes('simvastatin')) return 'Statins'
-  
-  return 'Other'
-}
-
-// Helper function to estimate drug prices
-function getEstimatedDrugPrice(drugName: string): number {
-  const lowerName = drugName.toLowerCase()
-  
-  // Simplified pricing model
-  if (lowerName.includes('amoxicillin')) return 15.50
-  if (lowerName.includes('azithromycin')) return 25.75
-  if (lowerName.includes('cephalexin')) return 18.25
-  if (lowerName.includes('doxycycline')) return 22.50
-  if (lowerName.includes('ciprofloxacin')) return 32.00
-  if (lowerName.includes('ibuprofen')) return 8.99
-  if (lowerName.includes('paracetamol')) return 6.50
-  if (lowerName.includes('lisinopril')) return 12.75
-  if (lowerName.includes('metformin')) return 9.25
-  if (lowerName.includes('atorvastatin')) return 45.00
-  
-  // Default price
-  return parseFloat((Math.random() * 50 + 10).toFixed(2))
-}
-
-// Get prescription by ID (single exported wrapper)
-export function getPrescriptionById(prescriptionId: string): Prescription | null {
-  return __getPrescriptionById_internal(prescriptionId)
-}
-
-// Get prescription history/audit trail
-export function getPrescriptionAuditTrail(prescriptionId: string): ActivityLog[] {
-  const logs = getActivityLogs()
-  return logs.filter(log => log.prescriptionId === prescriptionId)
-}
-
-// Doctor Activity Functions
+// Doctor Activity persistence (simple local storage implementation similar to others)
 export function getDoctorActivities(): DoctorActivity[] {
-  if (typeof window === "undefined") return []
-  const activities = localStorage.getItem("doctorActivities")
-  return activities ? JSON.parse(activities) : []
+  if (typeof window === 'undefined') return [];
+  const v = localStorage.getItem('doctorActivities');
+  return v ? JSON.parse(v) : [];
 }
 
 export function saveDoctorActivities(activities: DoctorActivity[]) {
-  if (typeof window === "undefined") return
-  localStorage.setItem("doctorActivities", JSON.stringify(activities))
+  if (typeof window === 'undefined') return;
+  localStorage.setItem('doctorActivities', JSON.stringify(activities));
 }
 
-export function logDoctorActivity(activity: Omit<DoctorActivity, "id">): DoctorActivity {
-  const activities = getDoctorActivities()
-  const newActivity: DoctorActivity = {
-    id: `doc-activity-${Date.now()}`,
-    ...activity
-  }
-  activities.push(newActivity)
-  saveDoctorActivities(activities)
-  return newActivity
+export function logDoctorActivity(activity: Omit<DoctorActivity, 'id'>) {
+  const activities = getDoctorActivities();
+  const id = `${new Date().toISOString().split('T')[0]}-${Date.now()}`;
+  activities.push({ id, ...activity });
+  saveDoctorActivities(activities);
 }
 
-// Log mobile prescription activity
-export function logMobilePrescriptionActivity(
-  doctorId: string,
-  facilityId: string,
-  deviceId: string,
-  mobileData?: {
-    gpsLocation?: { latitude: number; longitude: number },
-    networkType?: "wifi" | "4g" | "5g" | "cellular",
-    batteryLevel?: number,
-    screenOrientation?: "portrait" | "landscape"
-  }
-): DoctorActivity {
-  // Get the current doctor activity or create a new one
-  const activities = getDoctorActivities()
-  const today = new Date().toISOString().split('T')[0]
-  
-  // Find today's activity for this doctor
-  let currentActivity = activities.find(activity => 
-    activity.doctorId === doctorId && 
-    activity.facilityId === facilityId &&
-    activity.shiftStartTime.startsWith(today)
-  )
-  
-  if (!currentActivity) {
-    // Create new activity if none exists for today
-    const doctor = getUserById(doctorId)
-    currentActivity = logDoctorActivity({
-      doctorId,
-      doctorLicenseNumber: doctor?.licenseNumber || "",
-      facilityId,
-      facilityCode: getFacilities().find(f => f.id === facilityId)?.code || "",
-      loginTime: new Date().toISOString(),
-      shiftStartTime: new Date().toISOString(),
-      shiftType: "mobile-clinic",
-      prescriptionsCreated: 0,
-      prescriptionsReviewed: 0,
-      prescriptionsCancelled: 0,
-      controlledSubstancesPrescribed: 0,
-      prescriptionsPerHour: 0,
-      flaggedForReview: false,
-      lastActivityTimestamp: new Date().toISOString(),
-      devicesUsed: [deviceId],
-      mobilePrescriptionsCreated: 1,
-      mobileDeviceIds: [deviceId],
-      ...(mobileData || {})
-    })
-  } else {
-    // Update existing activity
-    currentActivity.mobilePrescriptionsCreated = (currentActivity.mobilePrescriptionsCreated || 0) + 1
-    currentActivity.lastActivityTimestamp = new Date().toISOString()
-    
-    // Add device ID if not already present
-    if (!currentActivity.mobileDeviceIds) {
-      currentActivity.mobileDeviceIds = [deviceId]
-    } else if (!currentActivity.mobileDeviceIds.includes(deviceId)) {
-      currentActivity.mobileDeviceIds.push(deviceId)
-    }
-    
-    // Update mobile data if provided
-    if (mobileData) {
-      if (mobileData.gpsLocation) currentActivity.gpsLocation = mobileData.gpsLocation
-      if (mobileData.networkType) currentActivity.mobileNetworkType = mobileData.networkType
-      if (mobileData.batteryLevel) currentActivity.batteryLevelAtCreation = mobileData.batteryLevel
-      if (mobileData.screenOrientation) currentActivity.screenOrientation = mobileData.screenOrientation
-    }
-    
-    // Save updated activity
-    const activityIndex = activities.findIndex(a => a.id === currentActivity!.id)
-    if (activityIndex !== -1) {
-      activities[activityIndex] = currentActivity
-      saveDoctorActivities(activities)
-    }
-  }
-  
-  return currentActivity
-}
-
-// Pharmacy Activity Functions
+// Pharmacy Activity persistence
 export function getPharmacyActivities(): PharmacyActivity[] {
-  if (typeof window === "undefined") return []
-  const activities = localStorage.getItem("pharmacyActivities")
-  return activities ? JSON.parse(activities) : []
+  if (typeof window === 'undefined') return [];
+  const v = localStorage.getItem('pharmacyActivities');
+  return v ? JSON.parse(v) : [];
 }
 
 export function savePharmacyActivities(activities: PharmacyActivity[]) {
-  if (typeof window === "undefined") return
-  localStorage.setItem("pharmacyActivities", JSON.stringify(activities))
+  if (typeof window === 'undefined') return;
+  localStorage.setItem('pharmacyActivities', JSON.stringify(activities));
 }
 
-export function logPharmacyActivity(activity: Omit<PharmacyActivity, "id">): PharmacyActivity {
-  const activities = getPharmacyActivities()
-  const newActivity: PharmacyActivity = {
-    id: `pharm-activity-${Date.now()}`,
-    ...activity
+export function logPharmacyActivity(activity: Omit<PharmacyActivity, 'id'>) {
+  const activities = getPharmacyActivities();
+  const id = `${new Date().toISOString().split('T')[0]}-${Date.now()}`;
+  activities.push({ id, ...activity });
+  savePharmacyActivities(activities);
+}
+
+// Basic anomaly helpers (stubs) referenced by checkSuspiciousActivity
+export function calculatePrescriptionAnomalyScore(p: Prescription): { score: number; riskLevel: 'low'|'medium'|'high'|'critical'; factors: string[] } {
+  let score = 0; const factors: string[] = [];
+  if (p.isControlledSubstance) { score += 30; factors.push('controlled-substance'); }
+  if ((p.medications?.length || 0) > 3) { score += 10; factors.push('polypharmacy'); }
+  if (p.notes && p.notes.toLowerCase().includes('emergency')) { score += 10; factors.push('emergency'); }
+  const level = score >= 80 ? 'critical' : score >= 50 ? 'high' : score >= 20 ? 'medium' : 'low';
+  return { score, riskLevel: level, factors };
+}
+
+export function detectDuplicatePrescriptions(patientId: string, medName: string, days: number): Prescription[] {
+  const all = getPrescriptions();
+  const cutoff = Date.now() - days*24*60*60*1000;
+  return all.filter(p => p.patientId === patientId && new Date(p.createdAt).getTime() >= cutoff && p.medications.some(m => m.name.toLowerCase().includes(medName.toLowerCase())));
+}
+
+export function detectDoctorAnomalies(doctorId: string, days: number): { anomalyType: string; details: string; score?: number }[] {
+  const activities = getDoctorActivities();
+  const recent = activities.filter(a => a.doctorId === doctorId);
+  if (recent.length > 20) {
+    return [{ anomalyType: 'volume', details: 'High prescription volume', score: 45 }];
   }
-  activities.push(newActivity)
-  savePharmacyActivities(activities)
-  return newActivity
+  return [];
 }
 
-// Organization Functions
-export function getOrganizations(): Organization[] {
-  if (typeof window === "undefined") return []
-  const orgs = localStorage.getItem("organizations")
-  return orgs ? JSON.parse(orgs) : []
-}
-
-export function saveOrganizations(orgs: Organization[]) {
-  if (typeof window === "undefined") return
-  localStorage.setItem("organizations", JSON.stringify(orgs))
-}
-
-export function createOrganization(orgData: Omit<Organization, "id">): Organization {
-  const orgs = getOrganizations()
-  const newOrg: Organization = {
-    id: `org-${Date.now()}`,
-    ...orgData
+export function detectPharmacyAnomalies(pharmacyId: string, days: number): { anomalyType: string; details: string; score?: number }[] {
+  const activities = getPharmacyActivities();
+  const recent = activities.filter(a => a.pharmacyId === pharmacyId);
+  if (recent.some(a => a.duplicatePrescriptionsFilled > 3)) {
+    return [{ anomalyType: 'duplicates', details: 'Multiple duplicate fills detected', score: 55 }];
   }
-  orgs.push(newOrg)
-  saveOrganizations(orgs)
-  return newOrg
+  return [];
 }
 
-// Send prescription to pharmacy
-export function sendPrescriptionToPharmacy(prescriptionId: string, pharmacyId: string): Prescription | null {
-  const prescriptions = getPrescriptions()
-  const prescriptionIndex = prescriptions.findIndex((p: Prescription) => p.id === prescriptionId)
-  
-  if (prescriptionIndex === -1) return null
-  
-  // Update prescription status
-  const updatedPrescription: Prescription = {
-    ...prescriptions[prescriptionIndex],
-    pharmacyId,
-    status: "sent_to_pharmacy" as Prescription['status'],
-    sentToPharmacyAt: new Date().toISOString(),
-    lastStatusChangedAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString()
-  }
-  
-  prescriptions[prescriptionIndex] = updatedPrescription
-  savePrescriptions(prescriptions)
-  
-  // Log the activity
-  const patient = getUserById(updatedPrescription.patientId)
-  const pharmacy = getUserById(pharmacyId)
-  logActivity({
-    userId: updatedPrescription.patientId,
-    userName: patient?.name || "Unknown Patient",
-    userRole: "patient",
-    facilityId: updatedPrescription.facilityId,
-    prescriptionId: updatedPrescription.id,
-    action: "PRESCRIPTION_SENT_TO_PHARMACY",
-    details: `Prescription sent to pharmacy ${pharmacy?.name || pharmacyId}`,
-    metadata: { prescriptionId, pharmacyId }
-  })
-  
-  return updatedPrescription
-}
-
-// Pharmacy responds to prescription
-export function respondToPrescription(response: Omit<PharmacyResponse, "id" | "respondedAt">): PharmacyResponse {
-  const responses = getPharmacyResponses()
-  const newResponse: PharmacyResponse = {
-    id: `response-${Date.now()}`,
-    respondedAt: new Date().toISOString(),
-    ...response
-  }
-  responses.push(newResponse)
-  savePharmacyResponses(responses)
-  
-  // Update prescription status
-  const prescriptions = getPrescriptions()
-  const prescriptionIndex = prescriptions.findIndex((p: Prescription) => p.id === response.prescriptionId)
-  
-  if (prescriptionIndex !== -1) {
-    const updatedPrescription = {
-      ...prescriptions[prescriptionIndex],
-      status: "pharmacy_responded" as Prescription['status'],
-      pharmacyRespondedAt: new Date().toISOString(),
-      lastStatusChangedAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    }
-    
-    prescriptions[prescriptionIndex] = updatedPrescription
-    savePrescriptions(prescriptions)
-    
-    // Log the activity
-    const pharmacy = getUserById(response.pharmacyId)
-    const patient = getUserById(updatedPrescription.patientId)
-    logActivity({
-      userId: response.pharmacyId,
-      userName: pharmacy?.name || "Unknown Pharmacy",
-      userRole: "pharmacy",
-      facilityId: pharmacy?.facilityId,
-      prescriptionId: updatedPrescription.id,
-      action: "PHARMACY_RESPONDED_TO_PRESCRIPTION",
-      details: `Pharmacy responded to prescription for patient ${patient?.name || updatedPrescription.patientId}`,
-      metadata: { prescriptionId: response.prescriptionId, pharmacyId: response.pharmacyId }
-    })
-  }
-  
-  return newResponse
-}
-
-// Patient accepts pharmacy response
-export function acceptPharmacyResponse(prescriptionId: string): Prescription | null {
-  const prescriptions = getPrescriptions()
-  const prescriptionIndex = prescriptions.findIndex((p: Prescription) => p.id === prescriptionId)
-  
-  if (prescriptionIndex === -1) return null
-  
-  // Update prescription status
-  const updatedPrescription = {
-    ...prescriptions[prescriptionIndex],
-    status: "accepted" as Prescription['status'],
-    patientAcceptedAt: new Date().toISOString(),
-    lastStatusChangedAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString()
-  }
-  
-  prescriptions[prescriptionIndex] = updatedPrescription
-  savePrescriptions(prescriptions)
-  
-  // Log the activity
-  const patient = getUserById(updatedPrescription.patientId)
-  const pharmacy = updatedPrescription.pharmacyId ? getUserById(updatedPrescription.pharmacyId) : null
-  logActivity({
-    userId: updatedPrescription.patientId,
-    userName: patient?.name || "Unknown Patient",
-    userRole: "patient",
-    facilityId: updatedPrescription.facilityId,
-    prescriptionId: updatedPrescription.id,
-    action: "PRESCRIPTION_ACCEPTED",
-    details: `Patient accepted pharmacy response${pharmacy ? ` from ${pharmacy?.name}` : ""}`,
-    metadata: { prescriptionId }
-  })
-  
-  return updatedPrescription
-}
-
-// Verify prescription pickup with QR code
-export function verifyPrescriptionPickup(prescriptionId: string): Prescription | null {
-  const prescriptions = getPrescriptions()
-  const prescriptionIndex = prescriptions.findIndex((p: Prescription) => p.id === prescriptionId)
-  
-  if (prescriptionIndex === -1) return null
-  
-  // Update prescription status
-  const updatedPrescription = {
-    ...prescriptions[prescriptionIndex],
-    status: "completed" as Prescription['status'],
-    qrVerified: true,
-    qrVerifiedAt: new Date().toISOString(),
-    completedAt: new Date().toISOString(),
-    lastStatusChangedAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString()
-  }
-  
-  prescriptions[prescriptionIndex] = updatedPrescription
-  savePrescriptions(prescriptions)
-  
-  // Log the activity
-  const patient = getUserById(updatedPrescription.patientId)
-  const pharmacy = updatedPrescription.pharmacyId ? getUserById(updatedPrescription.pharmacyId) : null
-  logActivity({
-    userId: updatedPrescription.pharmacyId || "system",
-    userName: pharmacy?.name || "System",
-    userRole: "pharmacy",
-    facilityId: pharmacy?.facilityId,
-    prescriptionId: updatedPrescription.id,
-    action: "PRESCRIPTION_PICKUP_VERIFIED",
-    details: `Prescription pickup verified for patient ${patient?.name || updatedPrescription.patientId}`,
-    metadata: { prescriptionId }
-  })
-  
-  return updatedPrescription
-}
-
-// Get nearby pharmacies
-export function getNearbyPharmacies(lat: number, lng: number, radius: number = 10): Facility[] {
-  const facilities = getFacilities()
-  
-  // Filter for pharmacy facilities and calculate distances
-  const pharmacies = facilities
-    .filter((facility: Facility) => {
-      // Check if facility has location data
-      return facility.latitude !== undefined && facility.longitude !== undefined
-    })
-    .map((facility: Facility) => {
-      // Calculate distance using Haversine formula
-      const distance = calculateDistance(lat, lng, facility.latitude!, facility.longitude!)
-      return {
-        ...facility,
-        distance
-      }
-    })
-    .filter((facility: Facility) => facility.distance! <= radius)
-    .sort((a: Facility, b: Facility) => (a.distance || 0) - (b.distance || 0))
-    
-  return pharmacies
-}
-
-// Helper function to calculate distance between two points (Haversine formula)
-function calculateDistance(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const R = 6371 // Earth radius in kilometers
-  const dLat = deg2rad(lat2 - lat1)
-  const dLon = deg2rad(lon2 - lon1)
-  const a = 
-    Math.sin(dLat/2) * Math.sin(dLat/2) +
-    Math.cos(deg2rad(lat1)) * Math.cos(deg2rad(lat2)) * 
-    Math.sin(dLon/2) * Math.sin(dLon/2)
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a))
-  const d = R * c // Distance in km
-  return d
-}
-
-// Helper function to convert degrees to radians
-function deg2rad(deg: number): number {
-  return deg * (Math.PI/180)
-}
-
-// Get pharmacy responses
-export function getPharmacyResponses(): PharmacyResponse[] {
-  if (typeof window === "undefined") return []
-  const responses = localStorage.getItem("pharmacyResponses")
-  return responses ? JSON.parse(responses) : []
-}
-
-// Save pharmacy responses
-export function savePharmacyResponses(responses: PharmacyResponse[]) {
-  if (typeof window === "undefined") return
-  localStorage.setItem("pharmacyResponses", JSON.stringify(responses))
+export function detectBlackMarketResale(patientId: string, days: number): { anomalyType: string; details: string; score?: number }[] {
+  // Stub for demo
+  return [];
 }

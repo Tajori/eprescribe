@@ -1,15 +1,7 @@
-import { NextResponse } from 'next/server'
-import { getUserById, getPrescriptionById } from '@/lib/store'
+import { NextResponse, NextRequest } from 'next/server'
+import { getAuthUser } from '@/lib/auth'
+import { getPrescriptionById } from '@/lib/mongo'
 import { newQrPayload, signQrPayload } from '@/lib/token'
-
-// Dev-only auth: expects Authorization: Bearer <userId>
-function getAuthUser(request: Request) {
-  const auth = request.headers.get('authorization') || ''
-  const m = auth.match(/Bearer\s+(.*)/i)
-  if (!m) return null
-  const user = getUserById(m[1])
-  return user || null
-}
 
 function isExpired(createdAt: string, validityDays?: number): boolean {
   const days = typeof validityDays === 'number' && validityDays > 0 ? validityDays : 30
@@ -18,24 +10,29 @@ function isExpired(createdAt: string, validityDays?: number): boolean {
 }
 
 export async function POST(
-  request: Request,
-  { params }: { params: { id: string } }
+  request: NextRequest,
+  context: { params: any }
 ): Promise<Response> {
   try {
-    const user = getAuthUser(request)
+    const user = await getAuthUser(request)
     if (!user) return NextResponse.json({ ok: false, code: 'UNAUTHORIZED', error: 'Unauthorized' }, { status: 401 })
 
-    const id = params?.id
+    const id = context.params?.id ?? context.params
     if (!id || typeof id !== 'string' || id.trim().length === 0) {
       return NextResponse.json({ ok: false, code: 'BAD_PARAMS', error: 'Invalid prescription id' }, { status: 400 })
     }
 
-    const rx = getPrescriptionById(id)
+    const rx = await getPrescriptionById(id)
     if (!rx) return NextResponse.json({ ok: false, code: 'NOT_FOUND', error: 'Prescription not found' }, { status: 404 })
+
+    // Tenant isolation
+    if (user.role !== 'platform_super_admin' && user.tenant_id !== rx.tenant_id) {
+      return NextResponse.json({ ok: false, code: 'FORBIDDEN', error: 'Forbidden (tenant mismatch)' }, { status: 403 })
+    }
 
     // Ownership: allow patient owner, or prescribing doctor (optional)
     const isOwner = (user.role === 'patient' && user.id === rx.patientId) || (user.role === 'doctor' && user.id === rx.doctorId)
-    if (!isOwner) return NextResponse.json({ ok: false, code: 'FORBIDDEN', error: 'Forbidden' }, { status: 403 })
+    if (!isOwner && user.role !== 'platform_super_admin') return NextResponse.json({ ok: false, code: 'FORBIDDEN', error: 'Forbidden' }, { status: 403 })
 
     // State: only allow when accepted or ready_for_pickup
     if (!(rx.status === 'accepted' || rx.status === 'ready_for_pickup')) {
@@ -47,8 +44,8 @@ export async function POST(
       return NextResponse.json({ ok: false, code: 'EXPIRED', error: 'Prescription expired' }, { status: 422 })
     }
 
-    // Issue short-lived QR token (default 15 minutes)
-    const payload = newQrPayload(rx.id)
+    // Issue short-lived QR token (default 15 minutes) — embed tenant_id
+    const payload = newQrPayload(rx.id, rx.tenant_id)
     const token = signQrPayload(payload)
 
     return NextResponse.json({ ok: true, token, exp: payload.exp })

@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Pill } from 'lucide-react'
-import { registerUser } from "@/lib/store"
+import { setCurrentUser } from "@/lib/store"
 import Link from "next/link"
 import { useToast } from "@/hooks/use-toast"
 import { useLanguage } from "@/lib/i18n"
@@ -28,21 +28,20 @@ export default function RegisterPage() {
     setIsLoading(true)
 
     try {
-      const result = registerUser({ name, email, password, role })
-      
-      if (result.success) {
-        toast({
-          title: t("common.success"),
-          description: t("register.registrationSuccess"),
-        })
-        router.push("/login")
-      } else {
-        toast({
-          variant: "destructive",
-          title: t("common.error"),
-          description: t("register.emailExists"),
-        })
+      const res = await fetch('/api/auth/register', {
+        method: 'POST',
+        body: JSON.stringify({ name, email, password, role }),
+        headers: { 'Content-Type': 'application/json' }
+      })
+      const body = await res.json()
+      if (!res.ok || body.error) {
+        const msg = typeof body?.error === 'string' ? body.error : t('register.registrationError')
+        toast({ variant: 'destructive', title: t('common.error'), description: msg })
+        return
       }
+
+      toast({ title: t('common.success'), description: t('register.registrationSuccess') })
+      router.push('/login')
     } catch (error) {
       console.error("Registration failed:", error)
       toast({

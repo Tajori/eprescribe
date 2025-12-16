@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Pill } from 'lucide-react'
-import { loginUser, loginDoctor } from "@/lib/store"
+import { setCurrentUser } from "@/lib/store"
 import Link from "next/link"
 import { useToast } from "@/hooks/use-toast"
 import { useLanguage } from "@/lib/i18n"
@@ -26,40 +26,37 @@ export default function LoginPage() {
     setIsLoading(true)
 
     try {
-      const doctorUser = loginDoctor(email, password)
-      
-      if (doctorUser) {
-        router.push("/doctor/choose-facility")
+      // Call server API for authentication
+      const res = await fetch('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }), headers: { 'Content-Type': 'application/json' } })
+      const body = await res.json()
+      if (!res.ok || !body.success) {
+        toast({ variant: 'destructive', title: t('common.error'), description: t('login.invalidCredentials') })
         return
       }
 
-      const user = loginUser(email, password)
-      
-      if (user) {
-        toast({
-          title: t("common.success"),
-          description: t("login.welcomeBack"),
-        })
+      const user = body.user
+      // Save to local storage for client session
+      setCurrentUser(user)
+      toast({ title: t('common.success'), description: t('login.welcomeBack') })
 
-        switch (user.role) {
-          case "patient":
-            router.push("/patient")
-            break
-          case "pharmacy":
-            router.push("/pharmacy")
-            break
-          case "admin":
-            router.push("/admin")
-            break
-          default:
-            router.push("/")
-        }
-      } else {
-        toast({
-          variant: "destructive",
-          title: t("common.error"),
-          description: t("login.invalidCredentials"),
-        })
+      switch (user.role) {
+        case 'patient':
+          router.push('/patient')
+          break
+        case 'pharmacy':
+          router.push('/pharmacy')
+          break
+        case 'doctor':
+          router.push('/doctor/choose-facility')
+          break
+        case 'facility':
+          router.push('/facility')
+          break
+        case 'admin':
+          router.push('/admin')
+          break
+        default:
+          router.push('/')
       }
     } catch (error) {
       console.error("Login failed:", error)

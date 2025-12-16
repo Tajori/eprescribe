@@ -73,7 +73,7 @@ export default function DoctorPage() {
           </div>
 
           <div className="grid gap-6 md:grid-cols-3 mb-8">
-            <Card>
+            <Card compact>
               <CardHeader className="flex flex-row items-center justify-between pb-2">
                 <CardTitle className="text-sm font-medium">
                   {t("doctor.activePrescriptions")}
@@ -85,7 +85,7 @@ export default function DoctorPage() {
               </CardContent>
             </Card>
 
-            <Card>
+            <Card compact>
               <CardHeader className="flex flex-row items-center justify-between pb-2">
                 <CardTitle className="text-sm font-medium">
                   {t("doctor.totalPrescriptions")}
@@ -97,7 +97,7 @@ export default function DoctorPage() {
               </CardContent>
             </Card>
 
-            <Card>
+            <Card compact>
               <CardHeader className="flex flex-row items-center justify-between pb-2">
                 <CardTitle className="text-sm font-medium">
                   {t("doctor.pendingReviews")}

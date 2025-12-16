@@ -83,7 +83,7 @@ export default function AdminPage() {
           <div className="mb-8">
             <h2 className="text-2xl font-semibold mb-4">Quick Access</h2>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-              <Card className="hover:shadow-lg transition-shadow">
+              <Card compact className="hover:shadow-lg transition-shadow">
                 <Link href="/admin/prescriptions">
                   <CardHeader>
                     <FileText className="h-8 w-8 text-teal-600 mb-2" />
@@ -97,7 +97,7 @@ export default function AdminPage() {
                 </Link>
               </Card>
               
-              <Card className="hover:shadow-lg transition-shadow">
+              <Card compact className="hover:shadow-lg transition-shadow">
                 <Link href="/admin/activity-log">
                   <CardHeader>
                     <History className="h-8 w-8 text-teal-600 mb-2" />
@@ -111,7 +111,7 @@ export default function AdminPage() {
                 </Link>
               </Card>
               
-              <Card className="hover:shadow-lg transition-shadow">
+              <Card compact className="hover:shadow-lg transition-shadow">
                 <Link href="/admin/users">
                   <CardHeader>
                     <Users className="h-8 w-8 text-teal-600 mb-2" />
@@ -125,7 +125,7 @@ export default function AdminPage() {
                 </Link>
               </Card>
               
-              <Card className="hover:shadow-lg transition-shadow">
+              <Card compact className="hover:shadow-lg transition-shadow">
                 <Link href="/admin/facilities">
                   <CardHeader>
                     <Building2 className="h-8 w-8 text-teal-600 mb-2" />
@@ -139,7 +139,7 @@ export default function AdminPage() {
                 </Link>
               </Card>
               
-              <Card className="hover:shadow-lg transition-shadow">
+              <Card compact className="hover:shadow-lg transition-shadow">
                 <Link href="/admin/government-dashboard">
                   <CardHeader>
                     <Shield className="h-8 w-8 text-teal-600 mb-2" />
@@ -152,7 +152,7 @@ export default function AdminPage() {
                 </Link>
               </Card>
               
-              <Card className="hover:shadow-lg transition-shadow">
+              <Card compact className="hover:shadow-lg transition-shadow">
                 <Link href="/admin/organization-dashboard">
                   <CardHeader>
                     <Building2 className="h-8 w-8 text-teal-600 mb-2" />
@@ -165,7 +165,7 @@ export default function AdminPage() {
                 </Link>
               </Card>
               
-              <Card className="hover:shadow-lg transition-shadow">
+              <Card compact className="hover:shadow-lg transition-shadow">
                 <Link href="/admin/hospital-dashboard">
                   <CardHeader>
                     <Building2 className="h-8 w-8 text-teal-600 mb-2" />
@@ -178,7 +178,7 @@ export default function AdminPage() {
                 </Link>
               </Card>
               
-              <Card className="hover:shadow-lg transition-shadow">
+              <Card compact className="hover:shadow-lg transition-shadow">
                 <Link href="/admin/pharmacy-dashboard">
                   <CardHeader>
                     <Package className="h-8 w-8 text-teal-600 mb-2" />
@@ -191,7 +191,7 @@ export default function AdminPage() {
                 </Link>
               </Card>
               
-              <Card className="hover:shadow-lg transition-shadow">
+              <Card compact className="hover:shadow-lg transition-shadow">
                 <Link href="/admin/doctor-dashboard">
                   <CardHeader>
                     <Stethoscope className="h-8 w-8 text-teal-600 mb-2" />
@@ -204,7 +204,7 @@ export default function AdminPage() {
                 </Link>
               </Card>
               
-              <Card className="hover:shadow-lg transition-shadow">
+              <Card compact className="hover:shadow-lg transition-shadow">
                 <Link href="/admin/patient-dashboard">
                   <CardHeader>
                     <Users className="h-8 w-8 text-teal-600 mb-2" />
